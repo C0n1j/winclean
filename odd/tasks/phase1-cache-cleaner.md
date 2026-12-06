@@ -12,7 +12,7 @@ Forecast: ~780 authored lines (hexagonal workspace: `core`, `platform-win`, `cli
 ## Tasks
 
 - [x] **T1** (`S1`, route: `inline`, risk: `high: item 5 environment/installers`) — Install Rust + LLVM-MinGW on `D:\`, initialize Git repo in `D:\winclean` on branch `feat/phase1-cache-cleaner`, scaffold Cargo workspace. Commit: `7b6edba` (`SMOKE_OK` + `cargo check --workspace` green).
-- [ ] **T2** (`S2`, route: `inline`, risk: `medium`) — Implement `winclean-core` domain, TOML rule parser, forbidden/protected guards, `keep = "newest"` version selector, and `rules/default.toml` with RED/GREEN unit tests. Commit: pending.
+- [x] **T2** (`S2`, route: `inline`, risk: `medium`) — Implement `winclean-core` domain, TOML rule parser, forbidden/protected guards, `keep = "newest"` version selector, and `rules/default.toml` with RED/GREEN unit tests. Commit: `91a71ed` (`cargo test -p winclean-core`: 5/5 green).
 - [ ] **T3** (`S3`, route: `inline`, risk: `high: item 1 file deletion`) — Implement `winclean-platform-win` cloud-aware & reparse-safe scanner, process checker, ReadOnly-clearing deleter, and command-first strategy executor with isolated temp-dir tests. Commit: pending.
 - [ ] **T4** (`S4`, route: `inline`, risk: `medium`) — Implement `winclean` CLI (`scan`, `clean` dry-run default & `--yes` execution) and end-to-end integration tests on temp directories. Commit: pending.
 - [ ] **T5** (`S1-S4`, route: `delegated`, risk: `high: independent verifier`) — Run independent verification subagent across `S1-S4` + real host `winclean scan` & `winclean clean --dry-run`. Evidence: pending.
