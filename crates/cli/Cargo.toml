@@ -1,0 +1,19 @@
+[package]
+name = "winclean"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "winclean"
+path = "src/main.rs"
+
+[dependencies]
+winclean-core = { path = "../core" }
+winclean-platform-win = { path = "../platform-win" }
+anyhow.workspace = true
+clap.workspace = true
+comfy-table.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

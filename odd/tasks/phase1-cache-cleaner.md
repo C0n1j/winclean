@@ -1,0 +1,23 @@
+# Feature: Phase 1 MVP Cache Analyzer & Cleaner (`winclean`)
+Branch: `feat/phase1-cache-cleaner` | Delivery: `ask-on-risk` | Runner: `cargo test --workspace`
+Forecast: ~780 authored lines (hexagonal workspace: `core`, `platform-win`, `cli`, `rules/default.toml`, tests)
+
+## Specs
+
+- **S1 (Workspace & Zero-C:\ Rust Setup)**: Create project in `D:\winclean` (`"mrea una carpeta que se llame winclean"` / `"si en D:\winclean"` / `"perfecto"`), configure Rust (`RUSTUP_HOME=D:\.rustup`, `CARGO_HOME=D:\.cargo`, `x86_64-pc-windows-gnullvm` + `LLVM-MinGW` on `D:\`), initialize Git repository on `feat/phase1-cache-cleaner`, and structure a Cargo workspace (`crates/core`, `crates/platform-win`, `crates/cli`, `rules/default.toml`).
+- **S2 (Declarative Rules & Pure Domain)**: `"Teniendo en cuenta esto, me gustaría crear un programita en Rust que haga esto automáticamente, es decir, que analice el equipo para poder limpiar todo el cache... (es decir la parte 1)."` — Define pure domain types (`Rule`, `Category`, `RiskLevel`, `KeepPolicy`, `CleanStrategy`, `Finding`, `CleanPlan`, `CleanItemResult`, `CleanSummary`) and TOML rule loader with built-in default catalog covering Section 1.A (temp, Squirrel, Arduino staging, GitHub Desktop old `app-*` keeping newest, DirectX shader cache, residual updaters, Chromium snapshots) and Section 1.B (Gradle, Maven, NuGet, Go modcache, npm, pnpm, Unity cache, Playwright, Pub, `.cache`). Enforce global forbidden paths (`C:\Windows\Installer`, `C:\Windows\WinSxS`, `C:\Windows\System32`) and per-rule `protect` paths (`go\bin`, `Unity\licenses`, `pnpm\global`, `WinGet\Packages`).
+- **S3 (Windows Cloud-Aware & Junction-Safe Platform Adapter)**: Measure physical/local bytes on Windows without traversing directory `ReparsePoint` junctions/symlinks and without counting or hydrating OneDrive cloud-only placeholders (`FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS` `0x00400000` | `FILE_ATTRIBUTE_RECALL_ON_OPEN` `0x00040000` | `FILE_ATTRIBUTE_OFFLINE` `0x00001000`). Detect running processes declared in `requires_closed`, execute native tool cleanup commands when available (`go clean -modcache`, `npm.cmd cache clean --force`, `pnpm.cmd store prune`, `dotnet nuget locals all --clear`), fall back to recursive deletion that clears `ReadOnly` attributes first, and skip locked files gracefully without aborting.
+- **S4 (CLI `scan` & `clean` with Dry-Run Default)**: Provide `winclean scan` (tabular report of matching rules, category, risk, active-process status, and recoverable size + total) and `winclean clean` (safe `--dry-run` preview by default unless `--yes` / `--execute` is passed; supports `--category` and `--rule` filters; prints pre/post free disk space and per-rule bytes recovered or skipped).
+
+## Tasks
+
+- [ ] **T1** (`S1`, route: `inline`, risk: `high: item 5 environment/installers`) — Install Rust + LLVM-MinGW on `D:\`, initialize Git repo in `D:\winclean` on branch `feat/phase1-cache-cleaner`, scaffold Cargo workspace. Commit: pending.
+- [ ] **T2** (`S2`, route: `inline`, risk: `medium`) — Implement `winclean-core` domain, TOML rule parser, forbidden/protected guards, `keep = "newest"` version selector, and `rules/default.toml` with RED/GREEN unit tests. Commit: pending.
+- [ ] **T3** (`S3`, route: `inline`, risk: `high: item 1 file deletion`) — Implement `winclean-platform-win` cloud-aware & reparse-safe scanner, process checker, ReadOnly-clearing deleter, and command-first strategy executor with isolated temp-dir tests. Commit: pending.
+- [ ] **T4** (`S4`, route: `inline`, risk: `medium`) — Implement `winclean` CLI (`scan`, `clean` dry-run default & `--yes` execution) and end-to-end integration tests on temp directories. Commit: pending.
+- [ ] **T5** (`S1-S4`, route: `delegated`, risk: `high: independent verifier`) — Run independent verification subagent across `S1-S4` + real host `winclean scan` & `winclean clean --dry-run`. Evidence: pending.
+
+## Log
+
+- **L1 (2026-12-06)**: User original request verbatim: `"Teniendo en cuenta esto, me gustaría crear un programita en Rust que haga esto automáticamente, es decir, que analice el equipo para poder limpiar todo el cache... (es decir la parte 1). Si se pudiera añadir también una opción para eliminar aplicaciones de manera limpia y completa ya que el eliminar de Windows siempre deja cosas de configuraciones y demás estaría guay. Plantéalo como lo podríamos hacer"` -> `"mrea una carpeta que se llame winclean"` -> `"si en D:\winclean"` -> `"perfecto"`.
+- **L2 (2026-12-06)**: Created ODD feature specification `odd/tasks/phase1-cache-cleaner.md` covering Phase 1 MVP (`S1-S4`, 5 tasks). Engram mirror pending until Git repository in `D:\winclean` is initialized so Engram can resolve project `winclean`.

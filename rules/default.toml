@@ -1,0 +1,230 @@
+# Default Windows cleanup rule catalog for winclean (Section 1.A & 1.B).
+# Variables like %USERPROFILE%, %LOCALAPPDATA%, %APPDATA%, and %TEMP% expand at runtime.
+
+# ============================================================================
+# SECTION 1.A — Temporary files, residual updaters, and staging archives
+# ============================================================================
+
+[[rule]]
+id = "user-temp"
+name = "User Temporary Files"
+category = "temp"
+risk = "safe"
+description = "Temporary files inside %LOCALAPPDATA%\\Temp (skips locked active files)"
+paths = ["%LOCALAPPDATA%\\Temp"]
+mode = "clear-contents"
+
+[[rule]]
+id = "squirrel-temp"
+name = "Squirrel Installer Residuals"
+category = "temp"
+risk = "safe"
+description = "Residual .nupkg update packages left by Electron/Squirrel installers"
+paths = ["%LOCALAPPDATA%\\SquirrelTemp"]
+mode = "delete-dir"
+
+[[rule]]
+id = "arduino-staging"
+name = "Arduino Downloaded Staging Archives"
+category = "temp"
+risk = "safe"
+description = "Compressed board/toolchain archives already extracted into Arduino15\\packages"
+paths = ["%LOCALAPPDATA%\\Arduino15\\staging"]
+protect = ["%LOCALAPPDATA%\\Arduino15\\packages"]
+requires_closed = ["Arduino IDE.exe"]
+mode = "delete-dir"
+
+[[rule]]
+id = "github-desktop-old"
+name = "GitHub Desktop Old Versions"
+category = "updaters"
+risk = "safe"
+description = "Outdated Squirrel app-* directories and SquirrelTemp in GitHub Desktop"
+paths = ["%LOCALAPPDATA%\\GitHubDesktop\\app-*"]
+keep = "newest"
+requires_closed = ["GitHubDesktop.exe"]
+mode = "delete-dir"
+
+[[rule]]
+id = "postman-old"
+name = "Postman Old Versions"
+category = "updaters"
+risk = "safe"
+description = "Outdated Squirrel app-* directories inside Postman"
+paths = ["%LOCALAPPDATA%\\Postman\\app-*"]
+keep = "newest"
+requires_closed = ["Postman.exe"]
+mode = "delete-dir"
+
+[[rule]]
+id = "discord-old"
+name = "Discord Old Versions"
+category = "updaters"
+risk = "safe"
+description = "Outdated Squirrel app-* directories inside Discord"
+paths = ["%LOCALAPPDATA%\\Discord\\app-*"]
+keep = "newest"
+requires_closed = ["Discord.exe"]
+mode = "delete-dir"
+
+[[rule]]
+id = "directx-shader-cache"
+name = "DirectX Shader Cache"
+category = "gpu"
+risk = "safe"
+description = "Compiled Direct3D shader cache regenerated automatically by Windows"
+paths = ["%LOCALAPPDATA%\\D3DSCache"]
+mode = "clear-contents"
+
+[[rule]]
+id = "ua-connect-updater"
+name = "UA Connect Residual Updater"
+category = "updaters"
+risk = "safe"
+description = "Leftover Universal Audio Connect update installer files"
+paths = ["%LOCALAPPDATA%\\com.uaudio.ua-connect.update"]
+requires_closed = ["UA Connect.exe"]
+mode = "delete-dir"
+
+[[rule]]
+id = "lm-studio-updater"
+name = "LM Studio Residual Updater"
+category = "updaters"
+risk = "safe"
+description = "Leftover LM Studio update installer files"
+paths = ["%LOCALAPPDATA%\\lm-studio-updater"]
+requires_closed = ["LM Studio.exe"]
+mode = "delete-dir"
+
+[[rule]]
+id = "chromium-snapshots"
+name = "Chromium Browser Snapshots"
+category = "dev"
+risk = "safe"
+description = "Downloaded headless Chromium snapshots from Puppeteer/automation runs"
+paths = ["%USERPROFILE%\\.chromium-browser-snapshots"]
+mode = "delete-dir"
+
+# ============================================================================
+# SECTION 1.B — Regenerable developer & package manager caches
+# ============================================================================
+
+[[rule]]
+id = "gradle-cache"
+name = "Gradle Build & Wrapper Caches"
+category = "dev"
+risk = "safe"
+description = "Gradle dependency caches, wrapper distributions, and temporary build data"
+paths = [
+    "%USERPROFILE%\\.gradle\\caches",
+    "%USERPROFILE%\\.gradle\\wrapper\\dists",
+    "%USERPROFILE%\\.gradle\\.tmp",
+]
+protect = ["%USERPROFILE%\\.gradle\\jdks"]
+requires_closed = ["studio64.exe"]
+mode = "delete-dir"
+
+[[rule]]
+id = "maven-repo-cache"
+name = "Maven Local Repository Cache"
+category = "dev"
+risk = "safe"
+description = "Downloaded Maven JAR artifacts inside .m2\\repository (preserves settings.xml)"
+paths = ["%USERPROFILE%\\.m2\\repository"]
+mode = "delete-dir"
+
+[[rule]]
+id = "nuget-cache"
+name = "NuGet Package Caches"
+category = "dev"
+risk = "safe"
+description = ".NET NuGet downloaded packages and HTTP v3 cache"
+paths = [
+    "%USERPROFILE%\\.nuget\\packages",
+    "%LOCALAPPDATA%\\NuGet\\v3-cache",
+    "%LOCALAPPDATA%\\NuGet\\plugins-cache",
+]
+command = { program = "dotnet", args = ["nuget", "locals", "all", "--clear"] }
+mode = "delete-dir"
+
+[[rule]]
+id = "go-modcache"
+name = "Go Module Cache"
+category = "dev"
+risk = "safe"
+description = "Go downloaded module cache in go\\pkg\\mod (strictly protects go\\bin)"
+paths = ["%USERPROFILE%\\go\\pkg\\mod"]
+protect = ["%USERPROFILE%\\go\\bin"]
+command = { program = "go", args = ["clean", "-modcache"] }
+mode = "delete-dir"
+
+[[rule]]
+id = "npm-cache"
+name = "npm Download Cache"
+category = "dev"
+risk = "safe"
+description = "npm content-addressable tarball cache and logs"
+paths = ["%LOCALAPPDATA%\\npm-cache"]
+command = { program = "npm.cmd", args = ["cache", "clean", "--force"] }
+mode = "clear-contents"
+
+[[rule]]
+id = "pnpm-store"
+name = "pnpm Unreferenced Store Packages"
+category = "dev"
+risk = "safe"
+description = "Prunes unreferenced packages from pnpm store while protecting global/bin"
+paths = ["%LOCALAPPDATA%\\pnpm\\store"]
+protect = [
+    "%LOCALAPPDATA%\\pnpm\\bin",
+    "%LOCALAPPDATA%\\pnpm\\global",
+]
+command = { program = "pnpm.cmd", args = ["store", "prune"] }
+mode = "command-only"
+
+[[rule]]
+id = "unity-cache"
+name = "Unity Package & Asset Cache"
+category = "dev"
+risk = "safe"
+description = "Unity local package/GI caches (strictly protects licenses and config)"
+paths = [
+    "%LOCALAPPDATA%\\Unity\\cache",
+    "%LOCALAPPDATA%\\Unity\\Caches",
+]
+protect = [
+    "%LOCALAPPDATA%\\Unity\\licenses",
+    "%LOCALAPPDATA%\\Unity\\config",
+]
+requires_closed = ["Unity.exe", "Unity Hub.exe"]
+mode = "delete-dir"
+
+[[rule]]
+id = "playwright-browsers"
+name = "Playwright Browser Binaries Cache"
+category = "dev"
+risk = "safe"
+description = "Downloaded Playwright test browser binaries in ms-playwright"
+paths = ["%LOCALAPPDATA%\\ms-playwright"]
+mode = "delete-dir"
+
+[[rule]]
+id = "dart-pub-cache"
+name = "Dart / Flutter Pub Cache"
+category = "dev"
+risk = "safe"
+description = "Cached Dart and Flutter packages in Pub\\Cache"
+paths = ["%LOCALAPPDATA%\\Pub\\Cache"]
+mode = "delete-dir"
+
+[[rule]]
+id = "generic-dev-caches"
+name = "CLI & App Local Caches"
+category = "dev"
+risk = "safe"
+description = "Generic tool caches in %USERPROFILE%\\.cache and %LOCALAPPDATA%\\cache"
+paths = [
+    "%USERPROFILE%\\.cache",
+    "%LOCALAPPDATA%\\cache",
+]
+mode = "clear-contents"
