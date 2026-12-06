@@ -137,7 +137,7 @@ pub fn scan_catalog(
     }
 
     // Highest recoverable space first for crisp UX
-    findings.sort_by(|a, b| b.total_bytes.cmp(&a.total_bytes));
+    findings.sort_by_key(|a| std::cmp::Reverse(a.total_bytes));
     Ok(findings)
 }
 
