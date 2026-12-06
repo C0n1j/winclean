@@ -6,15 +6,10 @@ use crate::safety::{expand_env_template, validate_target_path, SafetyError};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-fn extract_numeric_version(path: &Path) -> Vec<u64> {
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy())
-        .unwrap_or_default();
-
+fn extract_numbers(s: &str) -> Vec<u64> {
     let mut nums = Vec::new();
     let mut current = String::new();
-    for ch in name.chars() {
+    for ch in s.chars() {
         if ch.is_ascii_digit() {
             current.push(ch);
         } else if !current.is_empty() {
@@ -30,6 +25,41 @@ fn extract_numeric_version(path: &Path) -> Vec<u64> {
         }
     }
     nums
+}
+
+/// Parses `(core_version_numbers, is_stable_release, prerelease_tag, prerelease_numbers)`
+/// so `app-3.10.0` (`is_stable = true`) sorts higher than `app-3.10.0-beta.1` (`is_stable = false`).
+fn parse_version_sort_key(path: &Path) -> (Vec<u64>, bool, String, Vec<u64>) {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+
+    // Find the first ASCII digit where the version begins (e.g. after "app-")
+    let Some(first_digit) = name.find(|c: char| c.is_ascii_digit()) else {
+        return (Vec::new(), true, String::new(), Vec::new());
+    };
+    let ver_part = &name[first_digit..];
+
+    // Split core version from prerelease suffix at first '-' or first alphabetic char
+    let split_pos = ver_part.find(|c: char| c == '-' || c.is_ascii_alphabetic());
+    match split_pos {
+        None => (extract_numbers(ver_part), true, String::new(), Vec::new()),
+        Some(idx) => {
+            let core_str = &ver_part[..idx];
+            let pre_str = ver_part[idx..].trim_start_matches('-');
+            let pre_alpha: String = pre_str
+                .chars()
+                .take_while(|c| c.is_ascii_alphabetic())
+                .collect();
+            (
+                extract_numbers(core_str),
+                pre_str.is_empty(),
+                pre_alpha,
+                extract_numbers(pre_str),
+            )
+        }
+    }
 }
 
 /// Returns `(paths_to_clean, paths_kept)`.
@@ -48,9 +78,9 @@ pub fn partition_by_keep_policy(
             }
 
             entries.sort_by(|a, b| {
-                let va = extract_numeric_version(&a.path);
-                let vb = extract_numeric_version(&b.path);
-                va.cmp(&vb)
+                let ka = parse_version_sort_key(&a.path);
+                let kb = parse_version_sort_key(&b.path);
+                ka.cmp(&kb)
                     .then_with(|| a.modified_epoch_secs.cmp(&b.modified_epoch_secs))
                     .then_with(|| a.path.cmp(&b.path))
             });

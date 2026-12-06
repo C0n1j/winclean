@@ -349,13 +349,19 @@ fn clear_readonly_if_needed(path: &Path, attrs: u32) {
     }
 }
 
-/// Removes an item safely without EVER descending into NTFS directory junctions/symlinks.
-/// Returns count of locked/unremovable files skipped.
+/// Removes an item safely without EVER descending into NTFS directory junctions/symlinks
+/// or deleting OneDrive cloud-only placeholder files.
+/// Returns count of locked, cloud-only, or unremovable entries skipped.
 fn remove_entry_safe(target: &Path, remove_root_dir: bool) -> u64 {
     let Ok(meta) = fs::symlink_metadata(target) else {
         return 0;
     };
     let attrs = meta.file_attributes();
+
+    // Never delete or hydrate OneDrive cloud-only placeholders
+    if is_cloud_only_attributes(attrs) {
+        return 1;
+    }
 
     // Never follow junctions or symlinks: unlink only the reparse point itself if removing root!
     if is_reparse_point_attributes(attrs) {
@@ -384,9 +390,9 @@ fn remove_entry_safe(target: &Path, remove_root_dir: bool) -> u64 {
         }
     }
 
-    if remove_root_dir {
+    if remove_root_dir && skipped_locked == 0 {
         clear_readonly_if_needed(target, attrs);
-        if fs::remove_dir(target).is_err() && skipped_locked == 0 {
+        if fs::remove_dir(target).is_err() {
             skipped_locked = skipped_locked.saturating_add(1);
         }
     }
@@ -414,36 +420,49 @@ pub fn execute_planned_action(
     let mut skipped_locked_files = 0u64;
 
     if let Some(cmd) = &action.command {
+        let has_fs_fallback = action.mode != CleanMode::CommandOnly;
         match Command::new(&cmd.program).args(&cmd.args).output() {
             Ok(out) if out.status.success() => {
                 command_ran = true;
             }
             Ok(out) => {
                 let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let suffix = if has_fs_fallback {
+                    "; using fallback"
+                } else {
+                    ""
+                };
                 warnings.push(format!(
-                    "command '{}' exited with {}: {}",
-                    cmd.program, out.status, stderr
+                    "command '{}' exited with {}: {}{}",
+                    cmd.program, out.status, stderr, suffix
                 ));
             }
             Err(err) => {
-                warnings.push(format!("command '{}' unavailable ({err}); using fallback", cmd.program));
+                let suffix = if has_fs_fallback {
+                    "; using fallback"
+                } else {
+                    ""
+                };
+                warnings.push(format!(
+                    "command '{}' unavailable ({err}){suffix}",
+                    cmd.program
+                ));
             }
         }
     }
 
-    match action.mode {
-        CleanMode::CommandOnly => {}
-        CleanMode::DeleteDir => {
-            for t in &action.targets {
-                if t.path.exists() {
+    // Only run direct filesystem fallback when no native command succeeded
+    if !command_ran {
+        match action.mode {
+            CleanMode::CommandOnly => {}
+            CleanMode::DeleteDir => {
+                for t in &action.targets {
                     skipped_locked_files =
                         skipped_locked_files.saturating_add(remove_entry_safe(&t.path, true));
                 }
             }
-        }
-        CleanMode::ClearContents => {
-            for t in &action.targets {
-                if t.path.exists() {
+            CleanMode::ClearContents => {
+                for t in &action.targets {
                     skipped_locked_files =
                         skipped_locked_files.saturating_add(remove_entry_safe(&t.path, false));
                 }
@@ -490,7 +509,9 @@ mod tests {
 
     #[test]
     fn skips_directory_junctions_and_cloud_attributes_during_scan() {
-        assert!(is_cloud_only_attributes(FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS));
+        assert!(is_cloud_only_attributes(
+            FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+        ));
         assert!(is_cloud_only_attributes(FILE_ATTRIBUTE_OFFLINE));
         assert!(!is_cloud_only_attributes(FILE_ATTRIBUTE_READONLY));
         assert!(is_reparse_point_attributes(FILE_ATTRIBUTE_REPARSE_POINT));
@@ -598,5 +619,70 @@ mod tests {
 
         let procs = list_running_processes();
         assert!(!procs.is_empty());
+    }
+
+    #[test]
+    fn preserves_cloud_placeholders_and_skips_fallback_when_command_succeeds() {
+        use windows_sys::Win32::Storage::FileSystem::SetFileAttributesW;
+
+        let tmp = TempDir::new().unwrap();
+        let cache_dir = tmp.path().join("CloudMixedCache");
+        fs::create_dir_all(&cache_dir).unwrap();
+
+        let local_f = cache_dir.join("local.tmp");
+        let cloud_f = cache_dir.join("cloud_doc.docx");
+        fs::write(&local_f, vec![1u8; 1024]).unwrap();
+        fs::write(&cloud_f, vec![2u8; 2048]).unwrap();
+
+        let mut wide: Vec<u16> = OsStr::new(&cloud_f).encode_wide().collect();
+        wide.push(0);
+        let ok = unsafe { SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_OFFLINE) };
+        assert_ne!(ok, 0, "SetFileAttributesW(FILE_ATTRIBUTE_OFFLINE) failed");
+
+        let probe = WindowsSystemProbe::new();
+        let measured = probe.measure_path(&cache_dir);
+        assert_eq!(
+            measured.size_bytes, 1024,
+            "cloud placeholder must count as 0 local bytes"
+        );
+
+        // 1. When native command succeeds, fallback DeleteDir MUST NOT run
+        let cmd_action = PlannedAction {
+            rule_id: "cmd-first".to_string(),
+            rule_name: "Command First".to_string(),
+            category: Category::Dev,
+            risk: RiskLevel::Safe,
+            mode: CleanMode::DeleteDir,
+            command: Some(winclean_core::ToolCommand {
+                program: "cmd.exe".to_string(),
+                args: vec!["/C".to_string(), "exit".to_string(), "0".to_string()],
+            }),
+            protected_paths: vec![],
+            targets: vec![measured.clone()],
+            total_bytes: 1024,
+            running_blockers: vec![],
+        };
+        let cmd_outcome = execute_planned_action(&cmd_action, &probe).unwrap();
+        assert!(cmd_outcome.command_ran);
+        assert!(
+            local_f.exists(),
+            "fallback delete must not run when native command succeeded"
+        );
+
+        // 2. Direct DeleteDir must remove local_f while preserving OFFLINE cloud_f
+        let del_action = PlannedAction {
+            command: None,
+            ..cmd_action
+        };
+        let del_outcome = execute_planned_action(&del_action, &probe).unwrap();
+        assert!(!local_f.exists(), "local cache file should be deleted");
+        assert!(
+            cloud_f.exists(),
+            "OFFLINE cloud placeholder MUST NOT be deleted"
+        );
+        assert!(del_outcome.skipped_locked_files >= 1);
+
+        // Clear OFFLINE attribute before TempDir drop so TempDir cleanup succeeds cleanly
+        unsafe { SetFileAttributesW(wide.as_ptr(), 0x80) };
     }
 }

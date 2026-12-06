@@ -238,4 +238,60 @@ mode = "delete-dir"
         assert_eq!(dev_plan.actions.len(), 1);
         assert_eq!(dev_plan.actions[0].rule_id, "go-mod");
     }
+
+    #[test]
+    fn rejects_dot_and_dotdot_traversal_and_invalid_drives() {
+        let protected = vec![PathBuf::from(r"C:\Users\nicol\go\bin")];
+
+        assert!(
+            validate_target_path(Path::new(r"C:\Safe\..\Windows\System32"), &protected).is_err()
+        );
+        assert!(validate_target_path(Path::new(r"C:\Temp\.."), &protected).is_err());
+        assert!(validate_target_path(Path::new(r"C:\Temp\."), &protected).is_err());
+        assert!(validate_target_path(Path::new(r"C:\Users\nicol\go\pkg\.."), &protected).is_err());
+        assert!(validate_target_path(Path::new(r":\foo\bar"), &protected).is_err());
+    }
+
+    #[test]
+    fn protects_winget_packages_and_its_ancestors_globally() {
+        assert!(matches!(
+            validate_target_path(
+                Path::new(r"C:\Users\nicol\AppData\Local\Microsoft\WinGet\Packages"),
+                &[]
+            ),
+            Err(SafetyError::ForbiddenSystemPath(_) | SafetyError::ProtectedPathConflict { .. })
+        ));
+        assert!(matches!(
+            validate_target_path(
+                Path::new(r"C:\Users\nicol\AppData\Local\Microsoft\WinGet"),
+                &[]
+            ),
+            Err(SafetyError::ForbiddenSystemPath(_) | SafetyError::ProtectedPathConflict { .. })
+        ));
+    }
+
+    #[test]
+    fn keep_newest_handles_single_version_and_prerelease_tags() {
+        let single = vec![CandidateEntry {
+            path: PathBuf::from(r"C:\App\app-3.7.1"),
+            modified_epoch_secs: 100,
+        }];
+        let (clean_single, kept_single) = partition_by_keep_policy(single, KeepPolicy::Newest);
+        assert!(clean_single.is_empty());
+        assert_eq!(kept_single, vec![PathBuf::from(r"C:\App\app-3.7.1")]);
+
+        let prerelease_vs_stable = vec![
+            CandidateEntry {
+                path: PathBuf::from(r"C:\App\app-3.10.0-beta.1"),
+                modified_epoch_secs: 500,
+            },
+            CandidateEntry {
+                path: PathBuf::from(r"C:\App\app-3.10.0"),
+                modified_epoch_secs: 400,
+            },
+        ];
+        let (to_clean, kept) = partition_by_keep_policy(prerelease_vs_stable, KeepPolicy::Newest);
+        assert_eq!(kept, vec![PathBuf::from(r"C:\App\app-3.10.0")]);
+        assert_eq!(to_clean, vec![PathBuf::from(r"C:\App\app-3.10.0-beta.1")]);
+    }
 }
