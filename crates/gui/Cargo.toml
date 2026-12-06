@@ -1,0 +1,17 @@
+[package]
+name = "winclean-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "winclean-gui"
+path = "src/main.rs"
+
+[dependencies]
+winclean-core = { path = "../core" }
+winclean-platform-win = { path = "../platform-win" }
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
+
+[dev-dependencies]
+tempfile.workspace = true

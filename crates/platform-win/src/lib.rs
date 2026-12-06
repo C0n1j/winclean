@@ -14,7 +14,9 @@ use winclean_core::{
     ScanTarget, SystemProbe,
 };
 use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows_sys::Win32::Storage::FileSystem::{
+    GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
+};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
@@ -90,6 +92,23 @@ pub fn query_drive_space(drive_root: &str) -> Option<DriveSpace> {
     } else {
         None
     }
+}
+
+/// Fixed (non-removable, non-network) drive roots such as `C:\\`.
+pub fn list_fixed_drives() -> Vec<String> {
+    // Win32 GetDriveTypeW return value for a fixed disk.
+    const DRIVE_FIXED: u32 = 3;
+    // SAFETY: GetLogicalDrives takes no arguments and returns a bitmask.
+    let drives = unsafe { GetLogicalDrives() };
+    (b'A'..=b'Z')
+        .filter(|&letter| drives & (1 << (letter - b'A')) != 0)
+        .filter_map(|letter| {
+            let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
+            // SAFETY: root is a NUL-terminated UTF-16 drive root, live for the call.
+            (unsafe { GetDriveTypeW(root.as_ptr()) } == DRIVE_FIXED)
+                .then(|| format!("{}:\\", char::from(letter)))
+        })
+        .collect()
 }
 
 pub fn list_running_processes() -> Vec<String> {
@@ -505,6 +524,16 @@ mod tests {
             .status()
             .expect("cmd mklink /J should execute");
         assert!(status.success(), "mklink /J failed");
+    }
+
+    #[test]
+    fn lists_fixed_drives_including_system_drive() {
+        let drives = list_fixed_drives();
+        assert!(
+            drives.iter().any(|d| d.eq_ignore_ascii_case(r"C:\")),
+            "expected C:\\ in {drives:?}"
+        );
+        assert!(drives.iter().all(|d| d.ends_with('\\')));
     }
 
     #[test]

@@ -18,6 +18,12 @@
    cargo run -p winclean -- clean --yes
    ```
 
+## Desktop app
+
+Run `cargo run -p winclean-gui`, then choose **Scan caches**. Select the rows you want to clean and open **Review cleanup** to see the estimate and target paths. Nothing is deleted until you choose **Delete selected caches**. Cancel or press Esc to return to the results without changing any files.
+
+The desktop app only uses the built-in catalog and cleans the reviewed paths directly. It never runs external cleanup commands, and it skips rules whose targets or process blockers have changed. Scan again after cleanup to refresh the estimate.
+
 ## Safety guarantees
 
 | Hazard | Built-in Protection |
@@ -37,6 +43,7 @@
 | `crates/core` | Pure domain models, TOML rule catalog, bidirectional path safety guards, and cleanup planner (zero OS syscalls) |
 | `crates/platform-win` | Win32 `ToolHelp` process snapshot, `GetDiskFreeSpaceExW`, parallel `rayon` cloud-aware scanner, and junction-safe cleaner |
 | `crates/cli` | `clap` command-line interface (`scan`, `clean`) and end-to-end binary integration tests |
+| `crates/gui` | Windows desktop scanner, selection, and explicit cleanup confirmation |
 | `rules/default.toml` | Declarative rule definitions embedded at compile time (overrideable at runtime via `--rules <FILE>`) |
 
 ## Customizing rules
