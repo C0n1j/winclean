@@ -1,12 +1,39 @@
 use crate::locale::Locale;
 use std::collections::HashSet;
-use winclean_core::{Category, CleanMode, PlannedAction};
+use winclean_core::{Category, CleanMode, InstalledApp, LeftoverItem, PlannedAction};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tab {
+    #[default]
+    Caches,
+    Apps,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AppSortOrder {
+    #[default]
+    SizeDesc,
+    NameAsc,
+}
 
 /// Messages sent from background worker threads to the UI thread.
 pub enum Msg {
     ScanDone(Result<Vec<PlannedAction>, String>),
     CleanLog(CleanLog),
-    CleanDone { freed_bytes: u64 },
+    CleanDone {
+        freed_bytes: u64,
+    },
+    AppsLoaded(Result<Vec<InstalledApp>, String>),
+    LeftoversLoaded {
+        app_id: String,
+        items: Result<Vec<LeftoverItem>, String>,
+    },
+    UninstallDone {
+        app_id: String,
+        app_name: String,
+        exit_code: Result<Option<i32>, String>,
+        leftovers: Vec<LeftoverItem>,
+    },
 }
 
 #[derive(Default)]
@@ -19,6 +46,16 @@ pub enum Status {
     Failed(String),
     Interrupted,
     Cleaned(u64),
+    ScanningApps,
+    AppsReady(usize),
+    ScanningLeftovers,
+    LeftoversReady(usize),
+    Uninstalling(String),
+    Uninstalled {
+        name: String,
+        code: Option<i32>,
+        leftovers: usize,
+    },
 }
 
 impl Status {
@@ -58,6 +95,42 @@ impl Status {
                     "Scan again to refresh results.",
                     "Vuelve a analizar para actualizar los resultados."
                 )
+            ),
+            Self::ScanningApps => l
+                .text(
+                    "Scanning installed applications…",
+                    "Analizando aplicaciones instaladas…",
+                )
+                .into(),
+            Self::AppsReady(n) => format!(
+                "{} {n}",
+                l.text("Installed applications:", "Aplicaciones instaladas:")
+            ),
+            Self::ScanningLeftovers => l
+                .text(
+                    "Scanning application leftovers…",
+                    "Buscando restos de la aplicación…",
+                )
+                .into(),
+            Self::LeftoversReady(n) => format!(
+                "{} {n}",
+                l.text("Detected leftovers:", "Restos detectados:")
+            ),
+            Self::Uninstalling(name) => format!(
+                "{} {name}…",
+                l.text(
+                    "Running official uninstaller for",
+                    "Ejecutando desinstalador oficial de"
+                )
+            ),
+            Self::Uninstalled {
+                name,
+                code,
+                leftovers,
+            } => format!(
+                "{name}: {} ({code:?}) · {} {leftovers}",
+                l.text("uninstaller finished", "desinstalador finalizado"),
+                l.text("leftovers found:", "restos detectados:")
             ),
         }
     }
@@ -109,6 +182,7 @@ impl CleanLog {
 
 #[derive(Default)]
 pub struct GuiState {
+    pub active_tab: Tab,
     pub actions: Vec<PlannedAction>,
     pub selected: HashSet<String>,
     pub category_filter: Option<Category>,
@@ -117,9 +191,48 @@ pub struct GuiState {
     pub needs_rescan: bool,
     pub log: Vec<CleanLog>,
     pub status: Status,
+    pub apps: Vec<InstalledApp>,
+    pub app_search: String,
+    pub app_sort: AppSortOrder,
+    pub selected_app_id: Option<String>,
+    pub leftovers: Vec<LeftoverItem>,
+    pub leftovers_for_app_id: Option<String>,
 }
 
 impl GuiState {
+    pub fn visible_apps(&self) -> Vec<&InstalledApp> {
+        let q = self.app_search.trim().to_ascii_lowercase();
+        let mut out: Vec<&InstalledApp> = self
+            .apps
+            .iter()
+            .filter(|app| {
+                q.is_empty()
+                    || app.display_name.to_ascii_lowercase().contains(&q)
+                    || app
+                        .publisher
+                        .as_deref()
+                        .is_some_and(|p| p.to_ascii_lowercase().contains(&q))
+            })
+            .collect();
+        match self.app_sort {
+            AppSortOrder::SizeDesc => {
+                out.sort_by_key(|a| std::cmp::Reverse(a.effective_size_bytes()));
+            }
+            AppSortOrder::NameAsc => {
+                out.sort_by(|a, b| {
+                    a.display_name
+                        .to_ascii_lowercase()
+                        .cmp(&b.display_name.to_ascii_lowercase())
+                });
+            }
+        }
+        out
+    }
+
+    pub fn selected_app(&self) -> Option<&InstalledApp> {
+        let id = self.selected_app_id.as_deref()?;
+        self.apps.iter().find(|a| a.id == id)
+    }
     pub fn can_select(action: &PlannedAction) -> bool {
         action.mode != CleanMode::CommandOnly && !action.is_blocked()
     }
@@ -191,6 +304,55 @@ impl GuiState {
                 self.actions.clear();
                 self.selected.clear();
                 self.status = Status::Cleaned(freed_bytes);
+            }
+            Msg::AppsLoaded(result) => {
+                self.scanning = false;
+                match result {
+                    Ok(apps) => {
+                        self.status = Status::AppsReady(apps.len());
+                        self.apps = apps;
+                    }
+                    Err(error) => {
+                        self.apps.clear();
+                        self.status = Status::Failed(error);
+                    }
+                }
+            }
+            Msg::LeftoversLoaded { app_id, items } => {
+                self.scanning = false;
+                match items {
+                    Ok(found) => {
+                        self.status = Status::LeftoversReady(found.len());
+                        self.leftovers_for_app_id = Some(app_id);
+                        self.leftovers = found;
+                    }
+                    Err(error) => {
+                        self.leftovers.clear();
+                        self.status = Status::Failed(error);
+                    }
+                }
+            }
+            Msg::UninstallDone {
+                app_id,
+                app_name,
+                exit_code,
+                leftovers,
+            } => {
+                self.cleaning = false;
+                match exit_code {
+                    Ok(code) => {
+                        self.status = Status::Uninstalled {
+                            name: app_name,
+                            code,
+                            leftovers: leftovers.len(),
+                        };
+                        self.leftovers_for_app_id = Some(app_id);
+                        self.leftovers = leftovers;
+                    }
+                    Err(error) => {
+                        self.status = Status::Failed(error);
+                    }
+                }
             }
         }
     }
@@ -317,5 +479,56 @@ mod tests {
             .status
             .label(Locale::Spanish)
             .starts_with("Espacio liberado:"));
+    }
+
+    #[test]
+    fn apps_state_filters_sorts_and_tracks_leftovers() {
+        use winclean_core::{Confidence, LeftoverKind, RegistryHive};
+
+        let mut st = GuiState::default();
+        let app_a = InstalledApp {
+            id: "a".into(),
+            display_name: "Alpha Tool".into(),
+            display_version: Some("1.0".into()),
+            publisher: Some("Acme".into()),
+            install_location: None,
+            resolved_install_target: None,
+            uninstall_string: None,
+            quiet_uninstall_string: None,
+            estimated_size_bytes: 500,
+            real_size_bytes: 500,
+            hive: RegistryHive::Hkcu,
+            registry_key_path: "k1".into(),
+        };
+        let app_b = InstalledApp {
+            id: "b".into(),
+            display_name: "Beta Studio".into(),
+            real_size_bytes: 2_000,
+            ..app_a.clone()
+        };
+
+        st.apply(Msg::AppsLoaded(Ok(vec![app_a, app_b])));
+        assert_eq!(st.visible_apps()[0].id, "b");
+
+        st.app_sort = AppSortOrder::NameAsc;
+        assert_eq!(st.visible_apps()[0].id, "a");
+
+        st.app_search = "beta".into();
+        assert_eq!(st.visible_apps().len(), 1);
+        assert_eq!(st.visible_apps()[0].id, "b");
+
+        st.selected_app_id = Some("b".into());
+        st.apply(Msg::LeftoversLoaded {
+            app_id: "b".into(),
+            items: Ok(vec![LeftoverItem {
+                kind: LeftoverKind::Directory,
+                confidence: Confidence::High,
+                path_or_key: r"C:\Apps\Beta".into(),
+                size_bytes: 128,
+                reason: "InstallLocation".into(),
+            }]),
+        });
+        assert_eq!(st.leftovers.len(), 1);
+        assert_eq!(st.leftovers_for_app_id.as_deref(), Some("b"));
     }
 }

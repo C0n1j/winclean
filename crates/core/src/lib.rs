@@ -1,10 +1,12 @@
 //! Pure domain models, safety guards, and rule evaluation engine for `winclean`.
 
+pub mod apps;
 pub mod model;
 pub mod planner;
 pub mod rules;
 pub mod safety;
 
+pub use apps::*;
 pub use model::*;
 pub use planner::{build_clean_plan, partition_by_keep_policy, scan_catalog};
 pub use rules::{CatalogError, RuleCatalog, DEFAULT_RULES_TOML};

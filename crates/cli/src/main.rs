@@ -1,10 +1,14 @@
 use anyhow::{Context, Result};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use comfy_table::{presets::UTF8_FULL_CONDENSED, Cell, ContentArrangement, Table};
 use std::fs;
 use std::path::PathBuf;
 use winclean_core::{
-    build_clean_plan, format_bytes, scan_catalog, Category, CleanFilter, CleanPlan, RuleCatalog,
+    build_clean_plan, format_bytes, scan_catalog, Category, CleanFilter, CleanPlan, InstalledApp,
+    LeftoverItem, RuleCatalog,
+};
+use winclean_platform_win::apps::{
+    launch_official_uninstaller, list_installed_apps, scan_app_leftovers,
 };
 use winclean_platform_win::{execute_planned_action, query_drive_space, WindowsSystemProbe};
 
@@ -67,6 +71,44 @@ enum Commands {
 
         #[command(flatten)]
         filter: FilterArgs,
+    },
+    /// Inspect installed Windows applications and leftover files/registry keys
+    Apps {
+        #[command(subcommand)]
+        command: AppsCommands,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum AppSort {
+    Size,
+    Name,
+}
+
+#[derive(Debug, Subcommand)]
+enum AppsCommands {
+    /// List installed applications with real on-disk size (resolving NTFS junctions)
+    List {
+        /// Sort order
+        #[arg(long, value_enum, default_value_t = AppSort::Size)]
+        sort: AppSort,
+
+        /// Filter applications by case-insensitive substring
+        #[arg(long)]
+        filter: Option<String>,
+
+        /// Maximum number of rows to display (0 = unlimited)
+        #[arg(long, default_value_t = 40)]
+        limit: usize,
+    },
+    /// Preview leftovers or run official uninstaller + post-uninstall leftover scan
+    Uninstall {
+        /// Application name (or substring) to match
+        query: String,
+
+        /// Actually launch the official uninstaller (defaults to dry-run preview)
+        #[arg(short = 'y', long = "yes", visible_alias = "execute")]
+        yes: bool,
     },
 }
 
@@ -250,7 +292,161 @@ fn main() -> Result<()> {
                 );
             }
         }
+        Commands::Apps { command } => match command {
+            AppsCommands::List {
+                sort,
+                filter,
+                limit,
+            } => {
+                let mut apps = list_installed_apps(&probe);
+                if let Some(q) = &filter {
+                    let ql = q.to_ascii_lowercase();
+                    apps.retain(|a| a.display_name.to_ascii_lowercase().contains(&ql));
+                }
+                match sort {
+                    AppSort::Size => {
+                        apps.sort_by_key(|a| std::cmp::Reverse(a.effective_size_bytes()));
+                    }
+                    AppSort::Name => {
+                        apps.sort_by(|a, b| {
+                            a.display_name
+                                .to_ascii_lowercase()
+                                .cmp(&b.display_name.to_ascii_lowercase())
+                        });
+                    }
+                }
+                if limit > 0 && apps.len() > limit {
+                    apps.truncate(limit);
+                }
+                render_apps_table(&apps);
+            }
+            AppsCommands::Uninstall { query, yes } => {
+                let apps = list_installed_apps(&probe);
+                let ql = query.trim().to_ascii_lowercase();
+                let exact: Vec<_> = apps
+                    .iter()
+                    .filter(|a| a.display_name.to_ascii_lowercase() == ql)
+                    .cloned()
+                    .collect();
+                let matches = if exact.len() == 1 {
+                    exact
+                } else {
+                    apps.into_iter()
+                        .filter(|a| a.display_name.to_ascii_lowercase().contains(&ql))
+                        .collect()
+                };
+
+                if matches.is_empty() {
+                    println!("No installed application matched '{query}'.");
+                    return Ok(());
+                }
+                if matches.len() > 1 {
+                    println!("Multiple applications matched '{query}'. Please specify a more exact name:");
+                    render_apps_table(&matches);
+                    return Ok(());
+                }
+
+                let app = &matches[0];
+                println!(
+                    "Application: {} {}",
+                    app.display_name,
+                    app.display_version.as_deref().unwrap_or("")
+                );
+                if let Some(pub_name) = &app.publisher {
+                    println!("Publisher:   {pub_name}");
+                }
+                println!("Disk size:   {}", format_bytes(app.effective_size_bytes()));
+                if let Some(target) = &app.resolved_install_target {
+                    println!("Junction ->  {}", target.display());
+                }
+                println!(
+                    "Uninstaller: {}",
+                    app.quiet_uninstall_string
+                        .as_deref()
+                        .or(app.uninstall_string.as_deref())
+                        .unwrap_or("<none>")
+                );
+
+                if !yes {
+                    println!("\n[DRY-RUN] Preview only — official uninstaller was NOT launched.");
+                    let leftovers = scan_app_leftovers(app, &probe);
+                    render_leftovers_table(&leftovers);
+                    println!("Run `winclean apps uninstall \"{}\" --yes` to launch the official uninstaller.", app.display_name);
+                    return Ok(());
+                }
+
+                println!("\nLaunching official uninstaller...");
+                match launch_official_uninstaller(app) {
+                    Ok(code) => println!("Official uninstaller exited with code: {code:?}"),
+                    Err(err) => {
+                        println!("Official uninstaller error: {err}");
+                        return Ok(());
+                    }
+                }
+                println!("Scanning post-uninstall leftovers...");
+                let leftovers = scan_app_leftovers(app, &probe);
+                render_leftovers_table(&leftovers);
+            }
+        },
     }
 
     Ok(())
+}
+
+fn render_apps_table(apps: &[InstalledApp]) {
+    if apps.is_empty() {
+        println!("No installed applications matched.");
+        return;
+    }
+    let mut table = Table::new();
+    table
+        .load_preset(UTF8_FULL_CONDENSED)
+        .set_content_arrangement(ContentArrangement::Dynamic)
+        .set_header(vec!["Name", "Version", "Size", "Hive", "Location"]);
+
+    for app in apps {
+        let loc = match (&app.install_location, &app.resolved_install_target) {
+            (Some(src), Some(dst)) => format!("{} -> {}", src.display(), dst.display()),
+            (Some(src), None) => src.display().to_string(),
+            (None, _) => String::new(),
+        };
+        table.add_row(vec![
+            Cell::new(&app.display_name),
+            Cell::new(app.display_version.as_deref().unwrap_or("")),
+            Cell::new(format_bytes(app.effective_size_bytes())),
+            Cell::new(app.hive.to_string()),
+            Cell::new(loc),
+        ]);
+    }
+    println!("{table}");
+}
+
+fn render_leftovers_table(items: &[LeftoverItem]) {
+    if items.is_empty() {
+        println!("No leftovers detected.");
+        return;
+    }
+    let mut table = Table::new();
+    table
+        .load_preset(UTF8_FULL_CONDENSED)
+        .set_content_arrangement(ContentArrangement::Dynamic)
+        .set_header(vec!["Confidence", "Kind", "Size", "Path / Key", "Reason"]);
+
+    let mut total_bytes = 0u64;
+    for item in items {
+        total_bytes = total_bytes.saturating_add(item.size_bytes);
+        table.add_row(vec![
+            Cell::new(item.confidence.to_string()),
+            Cell::new(item.kind.to_string()),
+            Cell::new(format_bytes(item.size_bytes)),
+            Cell::new(&item.path_or_key),
+            Cell::new(&item.reason),
+        ]);
+    }
+    println!("{table}");
+    println!(
+        "Detected leftovers: {} ({})",
+        items.len(),
+        format_bytes(total_bytes)
+    );
 }

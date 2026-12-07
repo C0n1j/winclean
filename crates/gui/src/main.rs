@@ -7,15 +7,19 @@ mod state;
 use cleanup::Review;
 use eframe::egui;
 use locale::Locale;
-use state::{GuiState, Msg, Status};
+use state::{AppSortOrder, GuiState, Msg, Status, Tab};
 use std::{sync::mpsc, thread};
-use winclean_core::{Category, CleanMode};
-use winclean_platform_win::{list_fixed_drives, query_drive_space};
+use winclean_core::{Category, CleanMode, Confidence, InstalledApp};
+use winclean_platform_win::apps::{
+    launch_official_uninstaller, list_installed_apps, scan_app_leftovers,
+};
+use winclean_platform_win::{list_fixed_drives, query_drive_space, WindowsSystemProbe};
 
 #[derive(Default)]
 struct App {
     state: GuiState,
     review: Option<Review>,
+    pending_uninstall: Option<InstalledApp>,
     worker: Option<mpsc::Receiver<Msg>>,
     drives: Vec<(String, u64)>,
     locale: Locale,
@@ -121,6 +125,250 @@ impl App {
         }
     }
 
+    fn uninstall_confirmation(&mut self, ctx: &egui::Context) {
+        let Some(app) = self.pending_uninstall.as_ref() else {
+            return;
+        };
+        let l = self.locale;
+        let response = egui::Modal::new(egui::Id::unique("confirm-uninstall")).show(ctx, |ui| {
+            ui.set_max_width(540.0);
+            ui.heading(l.text("Launch official uninstaller", "Ejecutar desinstalador oficial"));
+            ui.strong(&app.display_name);
+            if let Some(cmd) = app
+                .quiet_uninstall_string
+                .as_deref()
+                .or(app.uninstall_string.as_deref())
+            {
+                ui.monospace(cmd);
+            }
+            ui.label(l.text(
+                "After the official uninstaller finishes, winclean will scan for leftover files and registry keys.",
+                "Al terminar el desinstalador oficial, winclean buscará archivos y claves del Registro residuales.",
+            ));
+            ui.horizontal(|ui| {
+                if ui.button(l.text("Cancel", "Cancelar")).clicked() {
+                    Some(false)
+                } else if ui
+                    .button(l.text("Launch uninstaller", "Iniciar desinstalador"))
+                    .clicked()
+                {
+                    Some(true)
+                } else {
+                    None
+                }
+            })
+            .inner
+        });
+        let decision = if response.should_close() {
+            Some(false)
+        } else {
+            response.inner
+        };
+        if let Some(confirmed) = decision {
+            let chosen = self.pending_uninstall.take();
+            if confirmed {
+                if let Some(target_app) = chosen {
+                    self.state.cleaning = true;
+                    self.state.status = Status::Uninstalling(target_app.display_name.clone());
+                    self.start_worker(ctx, move |emit| {
+                        let code = launch_official_uninstaller(&target_app);
+                        let leftovers = scan_app_leftovers(&target_app, &WindowsSystemProbe::new());
+                        emit(Msg::UninstallDone {
+                            app_id: target_app.id.clone(),
+                            app_name: target_app.display_name,
+                            exit_code: code,
+                            leftovers,
+                        });
+                    });
+                }
+            }
+        }
+    }
+
+    fn apps_tab(&mut self, ui: &mut egui::Ui) {
+        let l = self.locale;
+        let busy =
+            self.worker.is_some() || self.review.is_some() || self.pending_uninstall.is_some();
+
+        ui.add_enabled_ui(!busy, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let scan_btn = egui::Button::new(
+                    egui::RichText::new(l.text("Scan installed apps", "Analizar aplicaciones"))
+                        .strong()
+                        .color(ui.visuals().selection.stroke.color),
+                )
+                .fill(ui.visuals().selection.bg_fill);
+                if ui.add(scan_btn).clicked() {
+                    self.state.scanning = true;
+                    self.state.status = Status::ScanningApps;
+                    self.start_worker(ui.ctx(), |emit| {
+                        let apps = list_installed_apps(&WindowsSystemProbe::new());
+                        emit(Msg::AppsLoaded(Ok(apps)));
+                    });
+                }
+
+                ui.label(l.text("Filter:", "Buscar:"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.state.app_search)
+                        .desired_width(180.0)
+                        .hint_text(l.text("App or publisher…", "App o fabricante…")),
+                );
+
+                egui::ComboBox::from_id_salt("app-sort")
+                    .selected_text(match self.state.app_sort {
+                        AppSortOrder::SizeDesc => l.text("Sort: Size", "Orden: Tamaño"),
+                        AppSortOrder::NameAsc => l.text("Sort: Name", "Orden: Nombre"),
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.state.app_sort,
+                            AppSortOrder::SizeDesc,
+                            l.text("By size", "Por tamaño"),
+                        );
+                        ui.selectable_value(
+                            &mut self.state.app_sort,
+                            AppSortOrder::NameAsc,
+                            l.text("By name", "Por nombre"),
+                        );
+                    });
+            });
+        });
+
+        ui.horizontal_wrapped(|ui| {
+            if self.worker.is_some() {
+                ui.spinner();
+            }
+            ui.label(self.state.status.label(l));
+        });
+        ui.separator();
+
+        let visible: Vec<InstalledApp> = self.state.visible_apps().into_iter().cloned().collect();
+        let selected_app = self.state.selected_app().cloned();
+
+        ui.columns(2, |cols| {
+            cols[0].heading(format!(
+                "{} ({})",
+                l.text("Applications", "Aplicaciones"),
+                visible.len()
+            ));
+            egui::ScrollArea::vertical()
+                .id_salt("apps-list-scroll")
+                .max_height(380.0)
+                .show(&mut cols[0], |ui| {
+                    for app in &visible {
+                        let is_sel = self.state.selected_app_id.as_deref() == Some(&app.id);
+                        card(ui).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.selectable_label(is_sel, &app.display_name).clicked() {
+                                    self.state.selected_app_id = Some(app.id.clone());
+                                }
+                                ui.strong(l.bytes(app.effective_size_bytes()));
+                            });
+                            let mut meta = Vec::new();
+                            if let Some(v) = &app.display_version {
+                                meta.push(v.clone());
+                            }
+                            if let Some(p) = &app.publisher {
+                                meta.push(p.clone());
+                            }
+                            if app.is_junction_relocated() {
+                                meta.push("NTFS Junction".into());
+                            }
+                            if !meta.is_empty() {
+                                ui.weak(meta.join(" · "));
+                            }
+                        });
+                    }
+                });
+
+            cols[1].heading(l.text("Details & Leftovers", "Detalles y restos"));
+            if let Some(app) = selected_app {
+                cols[1].strong(&app.display_name);
+                if let Some(loc) = &app.install_location {
+                    cols[1].monospace(loc.display().to_string());
+                }
+                if let Some(target) = &app.resolved_install_target {
+                    cols[1].weak(format!("-> {}", target.display()));
+                }
+                cols[1].add_enabled_ui(!busy, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .button(l.text("Scan leftovers", "Buscar restos"))
+                            .clicked()
+                        {
+                            let app_clone = app.clone();
+                            self.state.scanning = true;
+                            self.state.status = Status::ScanningLeftovers;
+                            self.start_worker(ui.ctx(), move |emit| {
+                                let items =
+                                    scan_app_leftovers(&app_clone, &WindowsSystemProbe::new());
+                                emit(Msg::LeftoversLoaded {
+                                    app_id: app_clone.id,
+                                    items: Ok(items),
+                                });
+                            });
+                        }
+                        let has_uninst =
+                            app.quiet_uninstall_string.is_some() || app.uninstall_string.is_some();
+                        if ui
+                            .add_enabled(
+                                has_uninst,
+                                egui::Button::new(
+                                    l.text("Uninstall (official)", "Desinstalar (oficial)"),
+                                ),
+                            )
+                            .clicked()
+                        {
+                            self.pending_uninstall = Some(app.clone());
+                        }
+                    });
+                });
+
+                cols[1].separator();
+                if self.state.leftovers_for_app_id.as_deref() == Some(&app.id) {
+                    egui::ScrollArea::vertical()
+                        .id_salt("leftovers-scroll")
+                        .max_height(280.0)
+                        .show(&mut cols[1], |ui| {
+                            if self.state.leftovers.is_empty() {
+                                ui.weak(l.text("No leftovers found.", "No se encontraron restos."));
+                            }
+                            for item in &self.state.leftovers {
+                                let conf = match item.confidence {
+                                    Confidence::High => l.text("[HIGH]", "[ALTO]"),
+                                    Confidence::Medium => l.text("[MEDIUM]", "[MEDIO]"),
+                                };
+                                card(ui).show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.strong(conf);
+                                        ui.label(format!(
+                                            "{} · {}",
+                                            item.kind,
+                                            l.bytes(item.size_bytes)
+                                        ));
+                                    });
+                                    ui.monospace(&item.path_or_key);
+                                    ui.weak(&item.reason);
+                                });
+                            }
+                        });
+                } else {
+                    cols[1].weak(l.text(
+                        "Click 'Scan leftovers' to inspect residual paths and registry keys.",
+                        "Pulsa 'Buscar restos' para inspeccionar carpetas y claves del Registro.",
+                    ));
+                }
+            } else {
+                cols[1].weak(l.text(
+                    "Select an application from the list.",
+                    "Selecciona una aplicación de la lista.",
+                ));
+            }
+        });
+    }
+
     fn controls(&mut self, ui: &mut egui::Ui) {
         let l = self.locale;
         ui.horizontal_wrapped(|ui| {
@@ -222,7 +470,31 @@ impl eframe::App for App {
                     });
                 });
                 let l = self.locale;
-                ui.label(l.text("Windows cache analyzer", "Analizador de cachés de Windows"));
+                ui.horizontal(|ui| {
+                    ui.selectable_value(
+                        &mut self.state.active_tab,
+                        Tab::Caches,
+                        l.text("Caches", "Cachés"),
+                    );
+                    ui.selectable_value(
+                        &mut self.state.active_tab,
+                        Tab::Apps,
+                        l.text("Apps", "Aplicaciones"),
+                    );
+                });
+                if !self.drives.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.weak(l.text("Free space:", "Espacio libre:"));
+                        for (root, free) in &self.drives {
+                            ui.label(format!("{root}  {}", l.bytes(*free)));
+                        }
+                    });
+                }
+                ui.separator();
+                if self.state.active_tab == Tab::Apps {
+                    self.apps_tab(ui);
+                    return;
+                }
                 let visible = self
                     .state
                     .actions
@@ -241,18 +513,12 @@ impl eframe::App for App {
                         &visible.to_string(),
                     );
                 });
-                if !self.drives.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.weak(l.text("Free space:", "Espacio libre:"));
-                        for (root, free) in &self.drives {
-                            ui.label(format!("{root}  {}", l.bytes(*free)));
-                        }
-                    });
-                }
-                ui.separator();
-                ui.add_enabled_ui(self.worker.is_none() && self.review.is_none(), |ui| {
-                    self.controls(ui)
-                });
+                ui.add_enabled_ui(
+                    self.worker.is_none()
+                        && self.review.is_none()
+                        && self.pending_uninstall.is_none(),
+                    |ui| self.controls(ui),
+                );
                 ui.horizontal_wrapped(|ui| {
                     if self.worker.is_some() {
                         ui.spinner();
@@ -326,6 +592,7 @@ impl eframe::App for App {
                 });
             });
         self.confirmation(ui.ctx());
+        self.uninstall_confirmation(ui.ctx());
     }
 }
 

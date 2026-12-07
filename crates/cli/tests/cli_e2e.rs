@@ -172,3 +172,21 @@ fn e2e_clean_category_filter_only_cleans_matching_category() {
         "dev category must remain untouched"
     );
 }
+
+#[test]
+fn e2e_apps_list_runs_and_prints_table_or_empty_notice() {
+    let tmp = TempDir::new().unwrap();
+    let (profile, local, rules) = setup_isolated_profile(&tmp);
+
+    let out = run_winclean(&["apps", "list", "--limit", "5"], &profile, &local, &rules);
+    assert!(
+        out.status.success(),
+        "apps list stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("Name") || stdout.contains("No installed applications"),
+        "unexpected apps list stdout: {stdout}"
+    );
+}

@@ -1,5 +1,7 @@
 //! Windows platform adapter for `winclean` (cloud-aware filesystem, process list, disk space).
 
+pub mod apps;
+
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::ffi::OsStr;
