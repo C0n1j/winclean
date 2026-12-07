@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="256" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#1E293B"/>
+    </linearGradient>
+    <linearGradient id="cyan" x1="48" y1="48" x2="180" y2="180" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+    <linearGradient id="rust" x1="120" y1="120" x2="220" y2="220" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FB923C"/>
+      <stop offset="100%" stop-color="#EA580C"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded dark slate badge -->
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#bg)" stroke="#334155" stroke-width="4"/>
+
+  <!-- Subtle 4-pane Windows/storage grid -->
+  <rect x="52" y="54" width="66" height="66" rx="14" fill="url(#cyan)" opacity="0.95"/>
+  <rect x="132" y="54" width="66" height="66" rx="14" fill="url(#cyan)" opacity="0.72"/>
+  <rect x="52" y="134" width="66" height="66" rx="14" fill="url(#cyan)" opacity="0.72"/>
+
+  <!-- Rust-orange sweep / sparkle accent replacing bottom-right pane -->
+  <path d="M165 128 C168 152, 180 164, 204 167 C180 170, 168 182, 165 206 C162 182, 150 170, 126 167 C150 164, 162 152, 165 128 Z" fill="url(#rust)"/>
+  <circle cx="204" cy="134" r="7" fill="#38BDF8"/>
+</svg>
