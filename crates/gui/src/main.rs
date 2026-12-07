@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod cleanup;
+mod icon;
 mod locale;
 mod state;
 
@@ -909,7 +910,8 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([850.0, 640.0])
-            .with_min_inner_size([580.0, 480.0]),
+            .with_min_inner_size([580.0, 480.0])
+            .with_icon(icon::app_icon()),
         ..Default::default()
     };
     eframe::run_native(
