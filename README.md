@@ -53,7 +53,7 @@
 ### Build from source
 
 ```powershell
-git clone <your-repo-url> winclean
+git clone https://github.com/C0n1j/winclean.git
 cd winclean
 cargo build --release --workspace
 ```
