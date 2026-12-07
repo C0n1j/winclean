@@ -17,6 +17,12 @@
 </p>
 
 <p align="center">
+  <strong>English</strong>
+  &nbsp;·&nbsp;
+  <a href="docs/README.md">Español</a>
+</p>
+
+<p align="center">
   <strong>
     <a href="#installation">Installation</a>
     &nbsp;·&nbsp;
