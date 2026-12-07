@@ -251,6 +251,7 @@ pub struct GuiState {
     pub status: Status,
     pub apps: Vec<InstalledApp>,
     pub app_search: String,
+    pub app_drive_filter: Option<String>,
     pub app_sort: AppSortOrder,
     pub selected_app_id: Option<String>,
     pub leftovers: Vec<LeftoverItem>,
@@ -268,18 +269,34 @@ impl GuiState {
             .cloned()
             .collect()
     }
+    pub fn available_app_drives(&self) -> Vec<String> {
+        let mut drives: Vec<String> = self
+            .apps
+            .iter()
+            .filter_map(|a| a.effective_drive())
+            .collect();
+        drives.sort();
+        drives.dedup();
+        drives
+    }
+
     pub fn visible_apps(&self) -> Vec<&InstalledApp> {
         let q = self.app_search.trim().to_ascii_lowercase();
         let mut out: Vec<&InstalledApp> = self
             .apps
             .iter()
             .filter(|app| {
-                q.is_empty()
+                let matches_drive = self
+                    .app_drive_filter
+                    .as_deref()
+                    .is_none_or(|d| app.effective_drive().as_deref() == Some(d));
+                let matches_text = q.is_empty()
                     || app.display_name.to_ascii_lowercase().contains(&q)
                     || app
                         .publisher
                         .as_deref()
-                        .is_some_and(|p| p.to_ascii_lowercase().contains(&q))
+                        .is_some_and(|p| p.to_ascii_lowercase().contains(&q));
+                matches_drive && matches_text
             })
             .collect();
         match self.app_sort {
@@ -633,6 +650,19 @@ mod tests {
         st.app_search = "beta".into();
         assert_eq!(st.visible_apps().len(), 1);
         assert_eq!(st.visible_apps()[0].id, "b");
+
+        // Drive filter
+        st.app_search.clear();
+        st.apps[0].install_location = Some(r"C:\Apps\Alpha".into());
+        st.apps[1].install_location = Some(r"E:\Games\Beta".into());
+        assert_eq!(
+            st.available_app_drives(),
+            vec!["C:".to_string(), "E:".to_string()]
+        );
+        st.app_drive_filter = Some("E:".into());
+        assert_eq!(st.visible_apps().len(), 1);
+        assert_eq!(st.visible_apps()[0].id, "b");
+        st.app_drive_filter = None;
 
         st.selected_app_id = Some("b".into());
         st.apply(Msg::LeftoversLoaded {

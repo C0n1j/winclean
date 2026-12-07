@@ -432,6 +432,25 @@ impl App {
                         .hint_text(l.text("App or publisher…", "App o fabricante…")),
                 );
 
+                let available_drives = self.state.available_app_drives();
+                let drive_filter = &mut self.state.app_drive_filter;
+                egui::ComboBox::from_id_salt("app-drive")
+                    .selected_text(
+                        drive_filter
+                            .as_deref()
+                            .unwrap_or_else(|| l.text("Drive: All", "Disco: Todos")),
+                    )
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            drive_filter,
+                            None,
+                            l.text("All drives", "Todos los discos"),
+                        );
+                        for d in available_drives {
+                            ui.selectable_value(drive_filter, Some(d.clone()), d);
+                        }
+                    });
+
                 egui::ComboBox::from_id_salt("app-sort")
                     .selected_text(match self.state.app_sort {
                         AppSortOrder::SizeDesc => l.text("Sort: Size", "Orden: Tamaño"),

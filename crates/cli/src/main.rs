@@ -130,6 +130,10 @@ enum AppsCommands {
         #[arg(long)]
         filter: Option<String>,
 
+        /// Filter applications by physical drive letter (e.g. C: or E:)
+        #[arg(long)]
+        drive: Option<String>,
+
         /// Maximum number of rows to display (0 = unlimited)
         #[arg(long, default_value_t = 40)]
         limit: usize,
@@ -342,12 +346,22 @@ fn main() -> Result<()> {
             AppsCommands::List {
                 sort,
                 filter,
+                drive,
                 limit,
             } => {
                 let mut apps = list_installed_apps(&probe);
                 if let Some(q) = &filter {
                     let ql = q.to_ascii_lowercase();
                     apps.retain(|a| a.display_name.to_ascii_lowercase().contains(&ql));
+                }
+                if let Some(d) = &drive {
+                    let norm = format!(
+                        "{}:",
+                        d.trim()
+                            .trim_end_matches(['\\', '/', ':'])
+                            .to_ascii_uppercase()
+                    );
+                    apps.retain(|a| a.effective_drive().as_deref() == Some(norm.as_str()));
                 }
                 match sort {
                     AppSort::Size => {

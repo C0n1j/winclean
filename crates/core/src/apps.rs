@@ -49,6 +49,24 @@ impl InstalledApp {
     pub fn is_junction_relocated(&self) -> bool {
         self.resolved_install_target.is_some()
     }
+
+    /// Returns the uppercase drive prefix (e.g. `"C:"`, `"E:"`) where the app physically lives.
+    pub fn effective_drive(&self) -> Option<String> {
+        let path = self
+            .resolved_install_target
+            .as_deref()
+            .or(self.install_location.as_deref())?;
+        let raw = path.to_string_lossy();
+        let trimmed = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+        let mut chars = trimmed.chars();
+        let letter = chars.next()?;
+        let colon = chars.next()?;
+        if letter.is_ascii_alphabetic() && colon == ':' {
+            Some(format!("{}:", letter.to_ascii_uppercase()))
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -372,5 +390,17 @@ mod tests {
         ));
         assert!(!matches_app_folder("Microsoft", "Adobe Premiere Pro 2022"));
         assert!(!matches_app_folder("Video", "HitPaw Video Enhancer 3.1.0"));
+    }
+
+    #[test]
+    fn extracts_effective_drive_preferring_resolved_junction_target() {
+        let mut app = sample_app("Photoshop", Some("23.5"), RegistryHive::Hklm);
+        assert_eq!(app.effective_drive(), None);
+
+        app.install_location = Some(PathBuf::from(r"c:\Program Files\Adobe\Photoshop"));
+        assert_eq!(app.effective_drive().as_deref(), Some("C:"));
+
+        app.resolved_install_target = Some(PathBuf::from(r"e:\programas\Adobe\Photoshop"));
+        assert_eq!(app.effective_drive().as_deref(), Some("E:"));
     }
 }
