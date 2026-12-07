@@ -1,8 +1,7 @@
-use crate::state::Msg;
+use crate::state::{CleanLog, Msg};
 use std::{collections::BTreeSet, fs, os::windows::fs::MetadataExt};
 use winclean_core::{
-    build_clean_plan, format_bytes, scan_catalog, CleanFilter, CleanMode, PlannedAction,
-    RuleCatalog,
+    build_clean_plan, scan_catalog, CleanFilter, CleanMode, PlannedAction, RuleCatalog,
 };
 use winclean_platform_win::{
     execute_planned_action, is_cloud_only_attributes, is_reparse_point_attributes,
@@ -69,6 +68,13 @@ fn clean_with_probe(
 ) {
     let mut freed_bytes = 0u64;
     for action in reviewed {
+        let skipped = |error| {
+            Msg::CleanLog(CleanLog::Skipped {
+                id: action.rule_id.clone(),
+                name: action.rule_name.clone(),
+                error,
+            })
+        };
         // Refresh each rule immediately before attempting it, including process blockers.
         let fresh = scan(probe, Some(std::slice::from_ref(&action)));
         let current = match fresh {
@@ -76,10 +82,7 @@ fn clean_with_probe(
                 .into_iter()
                 .find_map(|fresh| revalidate(&action, fresh)),
             Err(error) => {
-                emit(Msg::CleanLog(format!(
-                    "{}: skipped ({error})",
-                    action.rule_name
-                )));
+                emit(skipped(Some(error)));
                 continue;
             }
         };
@@ -95,29 +98,23 @@ fn clean_with_probe(
                 })
             })
         }) else {
-            emit(Msg::CleanLog(format!(
-                "{}: skipped (targets changed, blocked, or redirected)",
-                action.rule_name
-            )));
+            emit(skipped(None));
             continue;
         };
         match execute_planned_action(&current, probe) {
             Ok(outcome) => {
                 freed_bytes = freed_bytes.saturating_add(outcome.bytes_freed());
-                emit(Msg::CleanLog(format!(
-                    "{}: freed {}; {} entries skipped",
-                    outcome.rule_name,
-                    format_bytes(outcome.bytes_freed()),
-                    outcome.skipped_locked_files
-                )));
+                emit(Msg::CleanLog(CleanLog::Completed {
+                    bytes: outcome.bytes_freed(),
+                    id: outcome.rule_id,
+                    name: outcome.rule_name,
+                    skipped: outcome.skipped_locked_files,
+                }));
                 for warning in outcome.warnings {
-                    emit(Msg::CleanLog(warning));
+                    emit(Msg::CleanLog(CleanLog::Warning(warning)));
                 }
             }
-            Err(error) => emit(Msg::CleanLog(format!(
-                "{}: skipped ({error})",
-                action.rule_name
-            ))),
+            Err(error) => emit(skipped(Some(error.to_string()))),
         }
     }
     emit(Msg::CleanDone { freed_bytes });
@@ -189,7 +186,7 @@ mod tests {
         assert!(dir.is_dir());
         assert_eq!(fs::read(&untouched).unwrap(), b"leave alone");
         assert!(state.needs_rescan);
-        assert!(state.status.contains("5 bytes"));
+        assert!(matches!(state.status, crate::state::Status::Cleaned(5)));
     }
 
     fn action(path: &str) -> PlannedAction {

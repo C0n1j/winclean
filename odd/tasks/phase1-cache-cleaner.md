@@ -15,7 +15,7 @@ Forecast: ~780 authored lines (hexagonal workspace: `core`, `platform-win`, `cli
 - [x] **T2** (`S2`, route: `inline`, risk: `medium`) — Implement `winclean-core` domain, TOML rule parser, forbidden/protected guards, `keep = "newest"` version selector, and `rules/default.toml` with RED/GREEN unit tests. Commit: `91a71ed` (`cargo test -p winclean-core`: 5/5 green).
 - [x] **T3** (`S3`, route: `inline`, risk: `high: item 1 file deletion`) — Implement `winclean-platform-win` cloud-aware & reparse-safe scanner, process checker, ReadOnly-clearing deleter, and command-first strategy executor with isolated temp-dir tests. Commit: `e2b0da1` (`cargo test -p winclean-platform-win`: 3/3 green, 0 warnings).
 - [x] **T4** (`S4`, route: `inline`, risk: `medium`) — Implement `winclean` CLI (`scan`, `clean` dry-run default & `--yes` execution) and end-to-end integration tests on temp directories. Commit: `a4db21e` (`cargo test --workspace`: 11/11 green, `clippy -D warnings`: 0 warnings).
-- [ ] **T5** (`S1-S4`, route: `delegated`, risk: `high: independent verifier`) — Run independent verification subagent across `S1-S4` + real host `winclean scan` & `winclean clean --dry-run`. Evidence: pending.
+- [x] **T5** (`S1-S4`, route: `delegated`, risk: `high: independent verifier`) — Run independent verification subagent across `S1-S4` + real host `winclean scan` & `winclean clean --dry-run`. Evidence: verifier found B1-B5 (traversal `..`, WinGet protection, prerelease semver, cloud placeholder deletion, command-first fallback); fixed in `f1ff1c0`; scoped recheck: S1-S4 PASS, `cargo test --workspace` 15/15, clippy `-D warnings` 0.
 
 ## Log
 

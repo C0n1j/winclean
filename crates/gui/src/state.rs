@@ -1,11 +1,110 @@
+use crate::locale::Locale;
 use std::collections::HashSet;
 use winclean_core::{Category, CleanMode, PlannedAction};
 
 /// Messages sent from background worker threads to the UI thread.
 pub enum Msg {
     ScanDone(Result<Vec<PlannedAction>, String>),
-    CleanLog(String),
+    CleanLog(CleanLog),
     CleanDone { freed_bytes: u64 },
+}
+
+#[derive(Default)]
+pub enum Status {
+    #[default]
+    Ready,
+    Scanning,
+    Cleaning,
+    Scanned(usize),
+    Failed(String),
+    Interrupted,
+    Cleaned(u64),
+}
+
+impl Status {
+    pub fn label(&self, l: Locale) -> String {
+        match self {
+            Self::Ready => l
+                .text(
+                    "Run a scan to see what you can recover.",
+                    "Analiza las cachés para ver cuánto espacio puedes recuperar.",
+                )
+                .into(),
+            Self::Scanning => l.text("Scanning caches…", "Analizando las cachés…").into(),
+            Self::Cleaning => l
+                .text(
+                    "Deleting reviewed caches…",
+                    "Eliminando las cachés revisadas…",
+                )
+                .into(),
+            Self::Scanned(n) => format!(
+                "{} {n}",
+                l.text("Cache groups found:", "Grupos de caché encontrados:")
+            ),
+            Self::Failed(error) => format!(
+                "{} {error}",
+                l.text("Operation failed:", "La operación falló:")
+            ),
+            Self::Interrupted => l
+                .text(
+                    "The background operation ended unexpectedly.",
+                    "La operación en segundo plano terminó de forma inesperada.",
+                )
+                .into(),
+            Self::Cleaned(bytes) => format!(
+                "{} {bytes} bytes. {}",
+                l.text("Freed", "Espacio liberado:"),
+                l.text(
+                    "Scan again to refresh results.",
+                    "Vuelve a analizar para actualizar los resultados."
+                )
+            ),
+        }
+    }
+}
+
+pub enum CleanLog {
+    Completed {
+        id: String,
+        name: String,
+        bytes: u64,
+        skipped: u64,
+    },
+    Skipped {
+        id: String,
+        name: String,
+        error: Option<String>,
+    },
+    Warning(String),
+}
+
+impl CleanLog {
+    pub fn label(&self, l: Locale) -> String {
+        match self {
+            Self::Completed {
+                id,
+                name,
+                bytes,
+                skipped,
+            } => format!(
+                "{}: {} {} · {} {skipped}",
+                l.rule(id, name),
+                l.text("freed", "espacio liberado:"),
+                l.bytes(*bytes),
+                l.text("entries skipped:", "elementos omitidos:")
+            ),
+            Self::Skipped { id, name, error } => format!(
+                "{}: {} ({})",
+                l.rule(id, name),
+                l.text("skipped", "omitido"),
+                error.as_deref().unwrap_or(l.text(
+                    "paths changed, blocked, or redirected",
+                    "rutas modificadas, bloqueadas o redirigidas"
+                ))
+            ),
+            Self::Warning(warning) => format!("{} {warning}", l.text("Warning:", "Aviso:")),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -16,8 +115,8 @@ pub struct GuiState {
     pub scanning: bool,
     pub cleaning: bool,
     pub needs_rescan: bool,
-    pub log: Vec<String>,
-    pub status: String,
+    pub log: Vec<CleanLog>,
+    pub status: Status,
 }
 
 impl GuiState {
@@ -75,13 +174,13 @@ impl GuiState {
                                 .filter(|a| Self::can_select(a))
                                 .map(|a| a.rule_id.clone()),
                         );
-                        self.status = format!("Scan complete: {} cache rules found", actions.len());
+                        self.status = Status::Scanned(actions.len());
                         self.actions = actions;
                     }
                     Err(error) => {
                         self.actions.clear();
                         self.needs_rescan = true;
-                        self.status = format!("Scan failed: {error}");
+                        self.status = Status::Failed(error);
                     }
                 }
             }
@@ -91,7 +190,7 @@ impl GuiState {
                 self.needs_rescan = true;
                 self.actions.clear();
                 self.selected.clear();
-                self.status = format!("Freed {freed_bytes} bytes. Scan again to refresh results.");
+                self.status = Status::Cleaned(freed_bytes);
             }
         }
     }
@@ -101,6 +200,19 @@ impl GuiState {
 mod tests {
     use super::*;
     use winclean_core::{CleanMode, RiskLevel};
+
+    #[test]
+    fn completion_reports_exact_bytes_in_both_languages() {
+        let status = Status::Cleaned(1537);
+        assert_eq!(
+            status.label(Locale::English),
+            "Freed 1537 bytes. Scan again to refresh results."
+        );
+        assert_eq!(
+            status.label(Locale::Spanish),
+            "Espacio liberado: 1537 bytes. Vuelve a analizar para actualizar los resultados."
+        );
+    }
 
     fn action(id: &str, category: Category, bytes: u64, blockers: &[&str]) -> PlannedAction {
         PlannedAction {
@@ -186,20 +298,24 @@ mod tests {
         st.scanning = true;
         st.apply(Msg::ScanDone(Err("boom".to_string())));
         assert!(!st.scanning);
-        assert!(st.status.contains("boom"));
+        assert!(matches!(st.status, Status::Failed(ref err) if err == "boom"));
         assert!(st.needs_rescan);
         assert!(st.actions.is_empty());
         assert!(st.selected.is_empty());
 
         let mut st = loaded_state();
         st.cleaning = true;
-        st.apply(Msg::CleanLog("Rule temp-a: freed 1 KB".to_string()));
+        st.apply(Msg::CleanLog(CleanLog::Warning("fixture".into())));
         st.apply(Msg::CleanDone { freed_bytes: 1_000 });
         assert!(!st.cleaning);
         assert!(st.needs_rescan);
         assert!(st.selected.is_empty(), "selection must reset after a clean");
         assert!(st.actions.is_empty());
         assert_eq!(st.log.len(), 1);
-        assert!(st.status.contains("Freed"));
+        assert!(matches!(st.status, Status::Cleaned(1_000)));
+        assert!(st
+            .status
+            .label(Locale::Spanish)
+            .starts_with("Espacio liberado:"));
     }
 }

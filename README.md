@@ -22,6 +22,8 @@
 
 Run `cargo run -p winclean-gui`, then choose **Scan caches**. Select the rows you want to clean and open **Review cleanup** to see the estimate and target paths. Nothing is deleted until you choose **Delete selected caches**. Cancel or press Esc to return to the results without changing any files.
 
+Use **English** or **Español** at the top right to translate the dashboard, findings, and confirmation without losing your current selection. The dashboard shows the estimated space for the visible selection, the number of visible cache groups, and the free space on fixed drives.
+
 The desktop app only uses the built-in catalog and cleans the reviewed paths directly. It never runs external cleanup commands, and it skips rules whose targets or process blockers have changed. Scan again after cleanup to refresh the estimate.
 
 ## Safety guarantees
