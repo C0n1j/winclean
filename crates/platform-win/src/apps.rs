@@ -1,4 +1,4 @@
-use crate::{is_reparse_point_attributes, WindowsSystemProbe};
+use crate::{is_reparse_point_attributes, WindowsSystemProbe, FILE_ATTRIBUTE_DIRECTORY};
 use rayon::prelude::*;
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -319,6 +319,60 @@ fn read_hive_apps(hive: RegistryHive) -> Vec<InstalledApp> {
     apps
 }
 
+fn is_dir_or_dir_junction(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| (m.file_attributes() & FILE_ATTRIBUTE_DIRECTORY) != 0)
+}
+
+/// If `loc` is a broad shared vendor/library root (e.g. `C:\Program Files\Adobe`),
+/// locate the app-specific child directory (including NTFS junctions) inside it.
+pub fn refine_shared_install_location(loc: &Path, display_name: &str) -> Option<PathBuf> {
+    if is_safe_leftover_path(loc) {
+        return None;
+    }
+
+    let direct = loc.join(display_name);
+    if is_dir_or_dir_junction(&direct) {
+        return Some(direct);
+    }
+
+    let steam_common = loc.join("steamapps").join("common").join(display_name);
+    if is_dir_or_dir_junction(&steam_common) {
+        return Some(steam_common);
+    }
+
+    if let Ok(entries) = fs::read_dir(loc) {
+        for entry in entries.flatten() {
+            if is_dir_or_dir_junction(&entry.path()) {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if matches_app_folder(&name, display_name) {
+                    return Some(entry.path());
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn populate_app_disk_metrics(app: &mut InstalledApp, probe: &WindowsSystemProbe) {
+    if let Some(loc) = app.install_location.clone() {
+        if let Some(refined) = refine_shared_install_location(&loc, &app.display_name) {
+            app.install_location = Some(refined);
+        }
+    }
+
+    if let Some(loc) = &app.install_location {
+        if let Some(target) = resolve_install_target(loc) {
+            if is_safe_leftover_path(&target) {
+                app.real_size_bytes = probe.measure_path(&target).size_bytes;
+            }
+            app.resolved_install_target = Some(target);
+        } else if is_safe_leftover_path(loc) {
+            app.real_size_bytes = probe.measure_path(loc).size_bytes;
+        }
+    }
+}
+
 pub fn list_installed_apps(probe: &WindowsSystemProbe) -> Vec<InstalledApp> {
     let mut raw = Vec::new();
     for hive in [
@@ -331,21 +385,9 @@ pub fn list_installed_apps(probe: &WindowsSystemProbe) -> Vec<InstalledApp> {
 
     let mut apps = deduplicate_apps(raw);
 
-    // Measure real on-disk sizes (resolving NTFS junctions) in parallel.
-    // Skip overly broad shared roots like `C:\Program Files\Adobe` itself when an entry
-    // only recorded the vendor root as `InstallLocation`.
-    apps.par_iter_mut().for_each(|app| {
-        if let Some(loc) = &app.install_location {
-            if let Some(target) = resolve_install_target(loc) {
-                if is_safe_leftover_path(&target) {
-                    app.real_size_bytes = probe.measure_path(&target).size_bytes;
-                }
-                app.resolved_install_target = Some(target);
-            } else if is_safe_leftover_path(loc) {
-                app.real_size_bytes = probe.measure_path(loc).size_bytes;
-            }
-        }
-    });
+    // Measure real on-disk sizes (resolving shared vendor roots and NTFS junctions) in parallel.
+    apps.par_iter_mut()
+        .for_each(|app| populate_app_disk_metrics(app, probe));
 
     apps.sort_by_key(|a| std::cmp::Reverse(a.effective_size_bytes()));
     apps
@@ -705,5 +747,42 @@ mod tests {
                 .eq_ignore_ascii_case(&shared_ms.to_string_lossy())),
             "shared Microsoft root must never be flagged as a leftover"
         );
+    }
+
+    #[test]
+    fn refines_shared_vendor_root_to_child_ntfs_junction() {
+        let tmp = TempDir::new().unwrap();
+        let vendor_root = tmp.path().join("Adobe");
+        let child_junc = vendor_root.join("Adobe Premiere Pro 2022");
+        let real_target = tmp.path().join("E_Drive").join("Adobe Premiere Pro 2022");
+        fs::create_dir_all(&vendor_root).unwrap();
+        fs::create_dir_all(&real_target).unwrap();
+        fs::write(real_target.join("premiere.exe"), vec![5u8; 4096]).unwrap();
+        create_junction(&child_junc, &real_target);
+
+        let mut app = InstalledApp {
+            id: "test:premiere".into(),
+            display_name: "Adobe Premiere Pro 2022".into(),
+            display_version: Some("22.6".into()),
+            publisher: Some("Adobe Inc.".into()),
+            install_location: Some(vendor_root),
+            resolved_install_target: None,
+            uninstall_string: None,
+            quiet_uninstall_string: None,
+            estimated_size_bytes: 0,
+            real_size_bytes: 0,
+            hive: RegistryHive::HklmWow64,
+            registry_key_path: "k".into(),
+        };
+
+        populate_app_disk_metrics(&mut app, &WindowsSystemProbe::new());
+        assert_eq!(app.install_location.as_deref(), Some(child_junc.as_path()));
+        assert_eq!(
+            app.resolved_install_target
+                .as_ref()
+                .map(|p| p.to_string_lossy().to_ascii_lowercase()),
+            Some(real_target.to_string_lossy().to_ascii_lowercase())
+        );
+        assert_eq!(app.real_size_bytes, 4096);
     }
 }
