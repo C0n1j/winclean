@@ -4,11 +4,15 @@ use comfy_table::{presets::UTF8_FULL_CONDENSED, Cell, ContentArrangement, Table}
 use std::fs;
 use std::path::PathBuf;
 use winclean_core::{
-    build_clean_plan, format_bytes, scan_catalog, Category, CleanFilter, CleanPlan, InstalledApp,
-    LeftoverItem, RuleCatalog,
+    build_clean_plan, format_bytes, scan_catalog, Category, CleanFilter, CleanPlan, Confidence,
+    InstalledApp, LeftoverItem, QuarantineManifest, RuleCatalog,
 };
 use winclean_platform_win::apps::{
     launch_official_uninstaller, list_installed_apps, scan_app_leftovers,
+};
+use winclean_platform_win::quarantine::{
+    default_quarantine_root, list_quarantines, purge_quarantine, quarantine_leftovers,
+    restore_quarantine,
 };
 use winclean_platform_win::{execute_planned_action, query_drive_space, WindowsSystemProbe};
 
@@ -22,6 +26,10 @@ struct Cli {
     /// Optional path to a custom TOML rules file (uses embedded default catalog when omitted)
     #[arg(long, global = true, value_name = "FILE")]
     rules: Option<PathBuf>,
+
+    /// Optional quarantine root directory (defaults to D:\.winclean-quarantine)
+    #[arg(long, global = true, value_name = "DIR")]
+    quarantine_dir: Option<PathBuf>,
 
     #[command(subcommand)]
     command: Commands,
@@ -77,6 +85,31 @@ enum Commands {
         #[command(subcommand)]
         command: AppsCommands,
     },
+    /// Manage quarantined application leftovers (list, restore, purge)
+    Quarantine {
+        #[command(subcommand)]
+        command: QuarantineCommands,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum QuarantineCommands {
+    /// List quarantined leftover bundles
+    List,
+    /// Restore a quarantined bundle back to its original paths and registry keys
+    Restore {
+        /// Quarantine bundle ID
+        id: String,
+    },
+    /// Permanently delete a quarantined bundle (defaults to dry-run preview unless --yes is passed)
+    Purge {
+        /// Quarantine bundle ID
+        id: String,
+
+        /// Permanently delete the quarantine bundle
+        #[arg(short = 'y', long = "yes", visible_alias = "execute")]
+        yes: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -107,6 +140,19 @@ enum AppsCommands {
         query: String,
 
         /// Actually launch the official uninstaller (defaults to dry-run preview)
+        #[arg(short = 'y', long = "yes", visible_alias = "execute")]
+        yes: bool,
+    },
+    /// Move leftover files/registry keys for an app into reversible quarantine
+    CleanLeftovers {
+        /// Application name (or substring) to match
+        query: String,
+
+        /// Also include medium-confidence leftovers (AppData / ProgramData / HKCU)
+        #[arg(long)]
+        include_medium: bool,
+
+        /// Execute quarantine move (defaults to dry-run preview)
         #[arg(short = 'y', long = "yes", visible_alias = "execute")]
         yes: bool,
     },
@@ -387,10 +433,126 @@ fn main() -> Result<()> {
                 let leftovers = scan_app_leftovers(app, &probe);
                 render_leftovers_table(&leftovers);
             }
+            AppsCommands::CleanLeftovers {
+                query,
+                include_medium,
+                yes,
+            } => {
+                let apps = list_installed_apps(&probe);
+                let ql = query.trim().to_ascii_lowercase();
+                let exact: Vec<_> = apps
+                    .iter()
+                    .filter(|a| a.display_name.to_ascii_lowercase() == ql)
+                    .cloned()
+                    .collect();
+                let matches = if exact.len() == 1 {
+                    exact
+                } else {
+                    apps.into_iter()
+                        .filter(|a| a.display_name.to_ascii_lowercase().contains(&ql))
+                        .collect()
+                };
+                if matches.is_empty() {
+                    println!("No installed application matched '{query}'.");
+                    return Ok(());
+                }
+                if matches.len() > 1 {
+                    println!("Multiple applications matched '{query}'. Please specify a more exact name:");
+                    render_apps_table(&matches);
+                    return Ok(());
+                }
+                let app = &matches[0];
+                let mut leftovers = scan_app_leftovers(app, &probe);
+                if !include_medium {
+                    leftovers.retain(|i| i.confidence == Confidence::High);
+                }
+                if leftovers.is_empty() {
+                    println!(
+                        "No matching leftovers to quarantine for '{}'.",
+                        app.display_name
+                    );
+                    return Ok(());
+                }
+                if !yes {
+                    println!("[DRY-RUN] Preview only — nothing was moved to quarantine.");
+                    render_leftovers_table(&leftovers);
+                    println!(
+                        "Run `winclean apps clean-leftovers \"{}\" {}--yes` to move these items to quarantine.",
+                        app.display_name,
+                        if include_medium { "--include-medium " } else { "" }
+                    );
+                    return Ok(());
+                }
+                let q_root = cli.quarantine_dir.unwrap_or_else(default_quarantine_root);
+                let outcome = quarantine_leftovers(&app.display_name, &leftovers, &q_root, &probe)
+                    .map_err(anyhow::Error::msg)?;
+                println!(
+                    "Quarantined {} items ({}) -> {}",
+                    outcome.manifest.items.len(),
+                    format_bytes(outcome.bytes_moved),
+                    q_root.join(&outcome.manifest.id).display()
+                );
+                for w in outcome.warnings {
+                    println!("Warning: {w}");
+                }
+            }
         },
+        Commands::Quarantine { command } => {
+            let q_root = cli.quarantine_dir.unwrap_or_else(default_quarantine_root);
+            match command {
+                QuarantineCommands::List => {
+                    let bundles = list_quarantines(&q_root);
+                    render_quarantine_table(&bundles, &q_root);
+                }
+                QuarantineCommands::Restore { id } => {
+                    let out = restore_quarantine(&id, &q_root).map_err(anyhow::Error::msg)?;
+                    println!(
+                        "Restored {} item(s) from quarantine '{}'.",
+                        out.restored_items, out.id
+                    );
+                    for w in out.warnings {
+                        println!("Warning: {w}");
+                    }
+                }
+                QuarantineCommands::Purge { id, yes } => {
+                    if !yes {
+                        println!(
+                            "[DRY-RUN] Would permanently delete quarantine bundle '{}' under '{}'.",
+                            id,
+                            q_root.display()
+                        );
+                        println!("Run `winclean quarantine purge \"{id}\" --yes` to confirm.");
+                        return Ok(());
+                    }
+                    let freed = purge_quarantine(&id, &q_root).map_err(anyhow::Error::msg)?;
+                    println!("Purged quarantine bundle '{id}' ({}).", format_bytes(freed));
+                }
+            }
+        }
     }
 
     Ok(())
+}
+
+fn render_quarantine_table(bundles: &[QuarantineManifest], q_root: &std::path::Path) {
+    if bundles.is_empty() {
+        println!("No quarantine bundles found in '{}'.", q_root.display());
+        return;
+    }
+    let mut table = Table::new();
+    table
+        .load_preset(UTF8_FULL_CONDENSED)
+        .set_content_arrangement(ContentArrangement::Dynamic)
+        .set_header(vec!["ID", "Application", "Active Items", "Size"]);
+    for b in bundles {
+        table.add_row(vec![
+            Cell::new(&b.id),
+            Cell::new(&b.app_name),
+            Cell::new(b.active_count()),
+            Cell::new(format_bytes(b.total_bytes())),
+        ]);
+    }
+    println!("{table}");
 }
 
 fn render_apps_table(apps: &[InstalledApp]) {

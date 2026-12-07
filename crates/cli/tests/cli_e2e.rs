@@ -190,3 +190,25 @@ fn e2e_apps_list_runs_and_prints_table_or_empty_notice() {
         "unexpected apps list stdout: {stdout}"
     );
 }
+
+#[test]
+fn e2e_quarantine_list_runs_with_custom_quarantine_dir() {
+    let tmp = TempDir::new().unwrap();
+    let (profile, local, rules) = setup_isolated_profile(&tmp);
+    let q_dir = tmp.path().join("custom_q");
+
+    let bin = env!("CARGO_BIN_EXE_winclean");
+    let out = Command::new(bin)
+        .arg("--rules")
+        .arg(&rules)
+        .arg("--quarantine-dir")
+        .arg(&q_dir)
+        .args(["quarantine", "list"])
+        .env("USERPROFILE", &profile)
+        .env("LOCALAPPDATA", &local)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("No quarantine bundles found"));
+}

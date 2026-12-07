@@ -9,9 +9,13 @@ use eframe::egui;
 use locale::Locale;
 use state::{AppSortOrder, GuiState, Msg, Status, Tab};
 use std::{sync::mpsc, thread};
-use winclean_core::{Category, CleanMode, Confidence, InstalledApp};
+use winclean_core::{Category, CleanMode, Confidence, InstalledApp, LeftoverItem};
 use winclean_platform_win::apps::{
     launch_official_uninstaller, list_installed_apps, scan_app_leftovers,
+};
+use winclean_platform_win::quarantine::{
+    default_quarantine_root, list_quarantines, purge_quarantine, quarantine_leftovers,
+    restore_quarantine,
 };
 use winclean_platform_win::{list_fixed_drives, query_drive_space, WindowsSystemProbe};
 
@@ -20,6 +24,8 @@ struct App {
     state: GuiState,
     review: Option<Review>,
     pending_uninstall: Option<InstalledApp>,
+    pending_quarantine: Option<(String, Vec<LeftoverItem>)>,
+    pending_purge: Option<String>,
     worker: Option<mpsc::Receiver<Msg>>,
     drives: Vec<(String, u64)>,
     locale: Locale,
@@ -185,6 +191,218 @@ impl App {
         }
     }
 
+    fn quarantine_confirmation(&mut self, ctx: &egui::Context) {
+        let Some((app_name, items)) = self.pending_quarantine.as_ref() else {
+            return;
+        };
+        let l = self.locale;
+        let total: u64 = items.iter().fold(0, |s, i| s.saturating_add(i.size_bytes));
+        let response = egui::Modal::new(egui::Id::unique("confirm-quarantine")).show(ctx, |ui| {
+            ui.set_max_width(560.0);
+            ui.heading(l.text("Move leftovers to quarantine", "Enviar restos a cuarentena"));
+            ui.label(format!(
+                "{app_name} · {} {} ({})",
+                items.len(),
+                l.text("items", "elementos"),
+                l.bytes(total)
+            ));
+            ui.weak(format!(
+                "{} {}",
+                l.text("Destination:", "Destino:"),
+                default_quarantine_root().display()
+            ));
+            egui::ScrollArea::vertical()
+                .max_height(220.0)
+                .show(ui, |ui| {
+                    for it in items {
+                        ui.monospace(&it.path_or_key);
+                    }
+                });
+            ui.horizontal(|ui| {
+                if ui.button(l.text("Cancel", "Cancelar")).clicked() {
+                    Some(false)
+                } else if ui
+                    .button(l.text("Move to quarantine", "Enviar a cuarentena"))
+                    .clicked()
+                {
+                    Some(true)
+                } else {
+                    None
+                }
+            })
+            .inner
+        });
+        let decision = if response.should_close() {
+            Some(false)
+        } else {
+            response.inner
+        };
+        if let Some(confirmed) = decision {
+            let pending = self.pending_quarantine.take();
+            if confirmed {
+                if let Some((name, list)) = pending {
+                    self.state.cleaning = true;
+                    self.state.status = Status::Cleaning;
+                    self.start_worker(ctx, move |emit| {
+                        let q_root = default_quarantine_root();
+                        match quarantine_leftovers(
+                            &name,
+                            &list,
+                            &q_root,
+                            &WindowsSystemProbe::new(),
+                        ) {
+                            Ok(out) => emit(Msg::QuarantineSaved {
+                                app_name: name,
+                                bytes_moved: out.bytes_moved,
+                                count: out.manifest.items.len(),
+                                warnings: out.warnings,
+                            }),
+                            Err(err) => emit(Msg::ScanDone(Err(err))),
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    fn purge_confirmation(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.pending_purge.as_ref() else {
+            return;
+        };
+        let l = self.locale;
+        let response = egui::Modal::new(egui::Id::unique("confirm-purge")).show(ctx, |ui| {
+            ui.set_max_width(480.0);
+            ui.heading(l.text("Purge quarantine bundle", "Vaciar paquete de cuarentena"));
+            ui.strong(id);
+            ui.label(l.text(
+                "This permanently deletes the quarantined files and .reg backups.",
+                "Esto eliminará permanentemente los archivos en cuarentena y sus copias .reg.",
+            ));
+            ui.horizontal(|ui| {
+                if ui.button(l.text("Cancel", "Cancelar")).clicked() {
+                    Some(false)
+                } else if ui
+                    .button(l.text("Delete permanently", "Eliminar permanentemente"))
+                    .clicked()
+                {
+                    Some(true)
+                } else {
+                    None
+                }
+            })
+            .inner
+        });
+        let decision = if response.should_close() {
+            Some(false)
+        } else {
+            response.inner
+        };
+        if let Some(confirmed) = decision {
+            let target_id = self.pending_purge.take();
+            if confirmed {
+                if let Some(bundle_id) = target_id {
+                    self.state.cleaning = true;
+                    self.start_worker(ctx, move |emit| {
+                        match purge_quarantine(&bundle_id, &default_quarantine_root()) {
+                            Ok(bytes) => emit(Msg::QuarantinePurged {
+                                id: bundle_id,
+                                bytes,
+                            }),
+                            Err(err) => emit(Msg::ScanDone(Err(err))),
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    fn quarantine_tab(&mut self, ui: &mut egui::Ui) {
+        let l = self.locale;
+        let busy = self.worker.is_some()
+            || self.review.is_some()
+            || self.pending_uninstall.is_some()
+            || self.pending_quarantine.is_some()
+            || self.pending_purge.is_some();
+
+        ui.add_enabled_ui(!busy, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .button(l.text("Refresh quarantine", "Actualizar cuarentena"))
+                    .clicked()
+                {
+                    self.state.scanning = true;
+                    self.start_worker(ui.ctx(), |emit| {
+                        let list = list_quarantines(&default_quarantine_root());
+                        emit(Msg::QuarantinesLoaded(list));
+                    });
+                }
+                ui.weak(default_quarantine_root().display().to_string());
+            });
+        });
+
+        ui.horizontal_wrapped(|ui| {
+            if self.worker.is_some() {
+                ui.spinner();
+            }
+            ui.label(self.state.status.label(l));
+        });
+        for w in &self.state.quarantine_warnings {
+            ui.weak(format!("⚠ {w}"));
+        }
+        ui.separator();
+
+        let bundles = self.state.quarantines.clone();
+        egui::ScrollArea::vertical()
+            .id_salt("quarantine-scroll")
+            .show(ui, |ui| {
+                if bundles.is_empty() {
+                    ui.weak(l.text("Quarantine is empty.", "La cuarentena está vacía."));
+                }
+                for b in bundles {
+                    card(ui).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(&b.app_name);
+                            ui.label(format!(
+                                "{} {} · {}",
+                                b.active_count(),
+                                l.text("active items", "elementos activos"),
+                                l.bytes(b.total_bytes())
+                            ));
+                        });
+                        ui.monospace(&b.id);
+                        ui.add_enabled_ui(!busy, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                if b.active_count() > 0
+                                    && ui.button(l.text("Restore", "Restaurar")).clicked()
+                                {
+                                    let id = b.id.clone();
+                                    self.state.cleaning = true;
+                                    self.start_worker(
+                                        ui.ctx(),
+                                        move |emit| match restore_quarantine(
+                                            &id,
+                                            &default_quarantine_root(),
+                                        ) {
+                                            Ok(out) => emit(Msg::QuarantineRestored {
+                                                id: out.id,
+                                                count: out.restored_items,
+                                                warnings: out.warnings,
+                                            }),
+                                            Err(err) => emit(Msg::ScanDone(Err(err))),
+                                        },
+                                    );
+                                }
+                                if ui.button(l.text("Purge", "Vaciar")).clicked() {
+                                    self.pending_purge = Some(b.id.clone());
+                                }
+                            });
+                        });
+                    });
+                }
+            });
+    }
+
     fn apps_tab(&mut self, ui: &mut egui::Ui) {
         let l = self.locale;
         let busy =
@@ -327,9 +545,26 @@ impl App {
 
                 cols[1].separator();
                 if self.state.leftovers_for_app_id.as_deref() == Some(&app.id) {
+                    let chosen_leftovers = self.state.selected_leftovers_list();
+                    cols[1].add_enabled_ui(!busy && !chosen_leftovers.is_empty(), |ui| {
+                        if ui
+                            .button(format!(
+                                "{} ({})",
+                                l.text(
+                                    "Move selected to quarantine…",
+                                    "Enviar selección a cuarentena…"
+                                ),
+                                chosen_leftovers.len()
+                            ))
+                            .clicked()
+                        {
+                            self.pending_quarantine =
+                                Some((app.display_name.clone(), chosen_leftovers));
+                        }
+                    });
                     egui::ScrollArea::vertical()
                         .id_salt("leftovers-scroll")
-                        .max_height(280.0)
+                        .max_height(250.0)
                         .show(&mut cols[1], |ui| {
                             if self.state.leftovers.is_empty() {
                                 ui.weak(l.text("No leftovers found.", "No se encontraron restos."));
@@ -339,10 +574,28 @@ impl App {
                                     Confidence::High => l.text("[HIGH]", "[ALTO]"),
                                     Confidence::Medium => l.text("[MEDIUM]", "[MEDIO]"),
                                 };
+                                let mut checked =
+                                    self.state.selected_leftovers.contains(&item.path_or_key);
                                 card(ui).show(ui, |ui| {
                                     ui.set_min_width(ui.available_width());
                                     ui.horizontal_wrapped(|ui| {
-                                        ui.strong(conf);
+                                        if ui
+                                            .add_enabled(
+                                                !busy,
+                                                egui::Checkbox::new(&mut checked, conf),
+                                            )
+                                            .changed()
+                                        {
+                                            if checked {
+                                                self.state
+                                                    .selected_leftovers
+                                                    .insert(item.path_or_key.clone());
+                                            } else {
+                                                self.state
+                                                    .selected_leftovers
+                                                    .remove(&item.path_or_key);
+                                            }
+                                        }
                                         ui.label(format!(
                                             "{} · {}",
                                             item.kind,
@@ -481,6 +734,22 @@ impl eframe::App for App {
                         Tab::Apps,
                         l.text("Apps", "Aplicaciones"),
                     );
+                    if ui
+                        .selectable_value(
+                            &mut self.state.active_tab,
+                            Tab::Quarantine,
+                            l.text("Quarantine", "Cuarentena"),
+                        )
+                        .clicked()
+                        && self.worker.is_none()
+                    {
+                        self.state.scanning = true;
+                        self.start_worker(ui.ctx(), |emit| {
+                            emit(Msg::QuarantinesLoaded(list_quarantines(
+                                &default_quarantine_root(),
+                            )));
+                        });
+                    }
                 });
                 if !self.drives.is_empty() {
                     ui.horizontal_wrapped(|ui| {
@@ -493,6 +762,10 @@ impl eframe::App for App {
                 ui.separator();
                 if self.state.active_tab == Tab::Apps {
                     self.apps_tab(ui);
+                    return;
+                }
+                if self.state.active_tab == Tab::Quarantine {
+                    self.quarantine_tab(ui);
                     return;
                 }
                 let visible = self
@@ -593,6 +866,8 @@ impl eframe::App for App {
             });
         self.confirmation(ui.ctx());
         self.uninstall_confirmation(ui.ctx());
+        self.quarantine_confirmation(ui.ctx());
+        self.purge_confirmation(ui.ctx());
     }
 }
 

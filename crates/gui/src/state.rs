@@ -1,12 +1,15 @@
 use crate::locale::Locale;
 use std::collections::HashSet;
-use winclean_core::{Category, CleanMode, InstalledApp, LeftoverItem, PlannedAction};
+use winclean_core::{
+    Category, CleanMode, Confidence, InstalledApp, LeftoverItem, PlannedAction, QuarantineManifest,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
     #[default]
     Caches,
     Apps,
+    Quarantine,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -34,6 +37,22 @@ pub enum Msg {
         exit_code: Result<Option<i32>, String>,
         leftovers: Vec<LeftoverItem>,
     },
+    QuarantinesLoaded(Vec<QuarantineManifest>),
+    QuarantineSaved {
+        app_name: String,
+        bytes_moved: u64,
+        count: usize,
+        warnings: Vec<String>,
+    },
+    QuarantineRestored {
+        id: String,
+        count: usize,
+        warnings: Vec<String>,
+    },
+    QuarantinePurged {
+        id: String,
+        bytes: u64,
+    },
 }
 
 #[derive(Default)]
@@ -55,6 +74,20 @@ pub enum Status {
         name: String,
         code: Option<i32>,
         leftovers: usize,
+    },
+    QuarantinesReady(usize),
+    QuarantineMoved {
+        app_name: String,
+        count: usize,
+        bytes: u64,
+    },
+    QuarantineRestored {
+        id: String,
+        count: usize,
+    },
+    QuarantinePurged {
+        id: String,
+        bytes: u64,
     },
 }
 
@@ -132,6 +165,31 @@ impl Status {
                 l.text("uninstaller finished", "desinstalador finalizado"),
                 l.text("leftovers found:", "restos detectados:")
             ),
+            Self::QuarantinesReady(n) => format!(
+                "{} {n}",
+                l.text("Quarantine bundles:", "Paquetes en cuarentena:")
+            ),
+            Self::QuarantineMoved {
+                app_name,
+                count,
+                bytes,
+            } => format!(
+                "{app_name}: {count} {} ({})",
+                l.text(
+                    "leftovers moved to quarantine",
+                    "restos enviados a cuarentena"
+                ),
+                l.bytes(*bytes)
+            ),
+            Self::QuarantineRestored { id, count } => format!(
+                "{id}: {count} {}",
+                l.text("items restored", "elementos restaurados")
+            ),
+            Self::QuarantinePurged { id, bytes } => format!(
+                "{id}: {} ({})",
+                l.text("purged permanently", "vaciado permanentemente"),
+                l.bytes(*bytes)
+            ),
         }
     }
 }
@@ -197,9 +255,19 @@ pub struct GuiState {
     pub selected_app_id: Option<String>,
     pub leftovers: Vec<LeftoverItem>,
     pub leftovers_for_app_id: Option<String>,
+    pub selected_leftovers: HashSet<String>,
+    pub quarantines: Vec<QuarantineManifest>,
+    pub quarantine_warnings: Vec<String>,
 }
 
 impl GuiState {
+    pub fn selected_leftovers_list(&self) -> Vec<LeftoverItem> {
+        self.leftovers
+            .iter()
+            .filter(|i| self.selected_leftovers.contains(&i.path_or_key))
+            .cloned()
+            .collect()
+    }
     pub fn visible_apps(&self) -> Vec<&InstalledApp> {
         let q = self.app_search.trim().to_ascii_lowercase();
         let mut out: Vec<&InstalledApp> = self
@@ -320,8 +388,15 @@ impl GuiState {
             }
             Msg::LeftoversLoaded { app_id, items } => {
                 self.scanning = false;
+                self.selected_leftovers.clear();
                 match items {
                     Ok(found) => {
+                        self.selected_leftovers.extend(
+                            found
+                                .iter()
+                                .filter(|i| i.confidence == Confidence::High)
+                                .map(|i| i.path_or_key.clone()),
+                        );
                         self.status = Status::LeftoversReady(found.len());
                         self.leftovers_for_app_id = Some(app_id);
                         self.leftovers = found;
@@ -339,8 +414,15 @@ impl GuiState {
                 leftovers,
             } => {
                 self.cleaning = false;
+                self.selected_leftovers.clear();
                 match exit_code {
                     Ok(code) => {
+                        self.selected_leftovers.extend(
+                            leftovers
+                                .iter()
+                                .filter(|i| i.confidence == Confidence::High)
+                                .map(|i| i.path_or_key.clone()),
+                        );
                         self.status = Status::Uninstalled {
                             name: app_name,
                             code,
@@ -353,6 +435,41 @@ impl GuiState {
                         self.status = Status::Failed(error);
                     }
                 }
+            }
+            Msg::QuarantinesLoaded(list) => {
+                self.scanning = false;
+                self.status = Status::QuarantinesReady(list.len());
+                self.quarantines = list;
+            }
+            Msg::QuarantineSaved {
+                app_name,
+                bytes_moved,
+                count,
+                warnings,
+            } => {
+                self.cleaning = false;
+                self.leftovers.clear();
+                self.selected_leftovers.clear();
+                self.quarantine_warnings = warnings;
+                self.status = Status::QuarantineMoved {
+                    app_name,
+                    count,
+                    bytes: bytes_moved,
+                };
+            }
+            Msg::QuarantineRestored {
+                id,
+                count,
+                warnings,
+            } => {
+                self.cleaning = false;
+                self.quarantine_warnings = warnings;
+                self.status = Status::QuarantineRestored { id, count };
+            }
+            Msg::QuarantinePurged { id, bytes } => {
+                self.cleaning = false;
+                self.quarantines.retain(|q| q.id != id);
+                self.status = Status::QuarantinePurged { id, bytes };
             }
         }
     }
@@ -520,15 +637,26 @@ mod tests {
         st.selected_app_id = Some("b".into());
         st.apply(Msg::LeftoversLoaded {
             app_id: "b".into(),
-            items: Ok(vec![LeftoverItem {
-                kind: LeftoverKind::Directory,
-                confidence: Confidence::High,
-                path_or_key: r"C:\Apps\Beta".into(),
-                size_bytes: 128,
-                reason: "InstallLocation".into(),
-            }]),
+            items: Ok(vec![
+                LeftoverItem {
+                    kind: LeftoverKind::Directory,
+                    confidence: Confidence::High,
+                    path_or_key: r"C:\Apps\Beta".into(),
+                    size_bytes: 128,
+                    reason: "InstallLocation".into(),
+                },
+                LeftoverItem {
+                    kind: LeftoverKind::Directory,
+                    confidence: Confidence::Medium,
+                    path_or_key: r"C:\Users\nicol\AppData\Local\Beta".into(),
+                    size_bytes: 64,
+                    reason: "AppData".into(),
+                },
+            ]),
         });
-        assert_eq!(st.leftovers.len(), 1);
+        assert_eq!(st.leftovers.len(), 2);
         assert_eq!(st.leftovers_for_app_id.as_deref(), Some("b"));
+        assert_eq!(st.selected_leftovers_list().len(), 1);
+        assert_eq!(st.selected_leftovers_list()[0].path_or_key, r"C:\Apps\Beta");
     }
 }

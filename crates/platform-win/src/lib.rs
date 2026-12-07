@@ -1,6 +1,7 @@
 //! Windows platform adapter for `winclean` (cloud-aware filesystem, process list, disk space).
 
 pub mod apps;
+pub mod quarantine;
 
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -373,7 +374,7 @@ fn clear_readonly_if_needed(path: &Path, attrs: u32) {
 /// Removes an item safely without EVER descending into NTFS directory junctions/symlinks
 /// or deleting OneDrive cloud-only placeholder files.
 /// Returns count of locked, cloud-only, or unremovable entries skipped.
-fn remove_entry_safe(target: &Path, remove_root_dir: bool) -> u64 {
+pub(crate) fn remove_entry_safe(target: &Path, remove_root_dir: bool) -> u64 {
     let Ok(meta) = fs::symlink_metadata(target) else {
         return 0;
     };

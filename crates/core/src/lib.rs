@@ -3,12 +3,14 @@
 pub mod apps;
 pub mod model;
 pub mod planner;
+pub mod quarantine;
 pub mod rules;
 pub mod safety;
 
 pub use apps::*;
 pub use model::*;
 pub use planner::{build_clean_plan, partition_by_keep_policy, scan_catalog};
+pub use quarantine::*;
 pub use rules::{CatalogError, RuleCatalog, DEFAULT_RULES_TOML};
 pub use safety::{expand_env_template, validate_target_path, SafetyError};
 
