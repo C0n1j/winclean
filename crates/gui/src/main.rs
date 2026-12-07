@@ -491,7 +491,6 @@ impl App {
             ));
             egui::ScrollArea::vertical()
                 .id_salt("apps-list-scroll")
-                .max_height(380.0)
                 .show(&mut cols[0], |ui| {
                     for app in &visible {
                         let is_sel = self.state.selected_app_id.as_deref() == Some(&app.id);
@@ -923,6 +922,60 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     )
+}
+
+#[cfg(test)]
+#[test]
+fn apps_list_fills_the_available_height_when_resized() {
+    let ctx = egui::Context::default();
+    let mut app = App::default();
+    app.state.apps = (0..30)
+        .map(|i| InstalledApp {
+            id: i.to_string(),
+            display_name: format!("App {i}"),
+            display_version: Some("1.0".into()),
+            publisher: None,
+            install_location: None,
+            resolved_install_target: None,
+            uninstall_string: None,
+            quiet_uninstall_string: None,
+            estimated_size_bytes: 0,
+            real_size_bytes: 0,
+            hive: winclean_core::RegistryHive::Hklm,
+            registry_key_path: String::new(),
+        })
+        .collect();
+
+    for height in [600.0, 1000.0, 600.0] {
+        let mut bottom = 0.0;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, height),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    bottom = ui.available_rect_before_wrap().bottom();
+                    app.apps_tab(ui);
+                });
+            },
+        );
+        output.textures_delta.clear();
+        // Check the list's clip, not the height of the central panel itself.
+        let clip = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "App 0" => Some(shape.clip_rect),
+                _ => None,
+            })
+            .expect("the first app should be visible");
+        let gap = bottom - clip.bottom();
+        assert!(gap.abs() <= 6.0, "at window height {height}, gap: {gap}");
+    }
 }
 
 #[cfg(test)]
